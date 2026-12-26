@@ -37,6 +37,39 @@ struct bt_devices { unsigned count,reserved; struct bt_device items[BT_DEVICE_LI
 #define BTA_STRES_PENDING      0
 #define BTA_STRES_PASS         1
 #define BTA_STRES_FAIL         2
+/* OrbisPadButton bitmasks for customizable in-game volume shortcuts. */
+#define BTA_PAD_L3             0x000002u
+#define BTA_PAD_R3             0x000004u
+#define BTA_PAD_OPTIONS        0x000008u
+#define BTA_PAD_UP             0x000010u
+#define BTA_PAD_RIGHT          0x000020u
+#define BTA_PAD_DOWN           0x000040u
+#define BTA_PAD_LEFT           0x000080u
+#define BTA_PAD_L2             0x000100u
+#define BTA_PAD_R2             0x000200u
+#define BTA_PAD_L1             0x000400u
+#define BTA_PAD_R1             0x000800u
+#define BTA_PAD_TRIANGLE       0x001000u
+#define BTA_PAD_CIRCLE         0x002000u
+#define BTA_PAD_CROSS          0x004000u
+#define BTA_PAD_SQUARE         0x008000u
+#define BTA_PAD_TOUCH_PAD      0x100000u
+#define BTA_PAD_ALLOWED        0x10fffeu
+#define BTA_HK_DEFAULT_HOLD    (BTA_PAD_L1|BTA_PAD_R1)
+#define BTA_HK_DEFAULT_UP      BTA_PAD_UP
+#define BTA_HK_DEFAULT_DOWN    BTA_PAD_DOWN
+#define BTA_HK_DEFAULT_MUTE    0u
+#define BTA_HK_DEFAULT_STEP    5
+struct bta_hotkey_cfg {
+ unsigned char enabled;
+ unsigned char notify;
+ unsigned char step;
+ unsigned char pad;
+ unsigned int hold_mask;
+ unsigned int up_btn;
+ unsigned int down_btn;
+ unsigned int mute_btn;
+};
 struct bta_eq_cfg {
  int bass_db;
  int mid_db;
@@ -76,6 +109,10 @@ struct bt_native { unsigned magic,version; int streaming,wanted,tv,muted,scannin
  int st_res[BTA_ST_STEP_COUNT]; /* BTA_STRES_* */
  int meter_l, meter_r;    /* recent stereo peak, 0..100 */
  char st_label[48];       /* short text for active sub-stage */
+ /* Appended in-game volume shortcut fields. */
+ int hk_enabled, hk_notify, hk_step, hk_pad_ok;
+ unsigned hk_hold, hk_up, hk_down, hk_mute;
+ int hk_pad_rc;
 };
 static inline int bt_is_audio(const struct bt_device*d){return (d->services&8)||(((d->cod>>8)&31)==4&&!(d->services&0x40));}
 #define BT_CONN_SNAP_LIMIT 8

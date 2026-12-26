@@ -114,6 +114,7 @@ enum {
  SET_TAB_EQ,
  SET_TAB_DEVICES,
  SET_TAB_PRIVACY,
+ SET_TAB_HOTKEY,
  SET_TAB_COUNT
 };
 
@@ -146,6 +147,18 @@ enum {
  PRIV_DIAG,
  PRIV_SEC_MODE,
  PRIV_SEC_PIN
+};
+
+#define HK_ITEM_COUNT 8
+enum {
+ HK_ENABLED = 0,
+ HK_HOLD,
+ HK_STEP,
+ HK_NOTIFY,
+ HK_UP,
+ HK_DOWN,
+ HK_MUTE,
+ HK_RESET
 };
 
 struct ui_profile {
@@ -1299,14 +1312,14 @@ static void draw_settings_row(int idx,int x,int y,int w,int h,const char*label,c
 }
 
 static void draw_settings_tabs(void){
- static const char*const names[SET_TAB_COUNT]={"General","EQ & Sound","Devices","Privacy & Power"};
+ static const char*const names[SET_TAB_COUNT]={"General","EQ & Sound","Devices","Privacy & Power","In-Game"};
  int x=86,y=114,h=38;
  for(int i=0;i<SET_TAB_COUNT;i++){
-  int w=text_w(F_SMALLB,names[i])+36;
+  int w=text_w(F_SMALLB,names[i])+32;
   int act=(settings_tab==i);
   outlined_rect(x,y,w,h,19,act?ACCENT:BORDER,act?ACCENT:PANEL);
-  text(F_SMALLB,x+18,y+24,names[i],act?ACCENT_INK:MUTED);
-  x+=w+10;
+  text(F_SMALLB,x+16,y+24,names[i],act?ACCENT_INK:MUTED);
+  x+=w+8;
  }
  text_r(F_SMALL,1194,y+24,"L1 / R1 to switch tab",MUTED);
 }
@@ -1540,11 +1553,82 @@ static void draw_settings_privacy(int l){
  }
 }
 
+static void hk_fmt_mask(unsigned mask,char*out,size_t cap){
+ static const struct{unsigned bit;const char*name;}btns[]={
+  {BTA_PAD_L1,"L1"},{BTA_PAD_R1,"R1"},{BTA_PAD_L2,"L2"},{BTA_PAD_R2,"R2"},
+  {BTA_PAD_L3,"L3"},{BTA_PAD_R3,"R3"},{BTA_PAD_OPTIONS,"Options"},{BTA_PAD_TOUCH_PAD,"Touchpad"},
+  {BTA_PAD_UP,"Up"},{BTA_PAD_DOWN,"Down"},{BTA_PAD_LEFT,"Left"},{BTA_PAD_RIGHT,"Right"},
+  {BTA_PAD_TRIANGLE,"Triangle"},{BTA_PAD_CIRCLE,"Circle"},{BTA_PAD_CROSS,"Cross"},{BTA_PAD_SQUARE,"Square"}
+ };
+ if(!cap)return;
+ out[0]=0;
+ if(!mask){snprintf(out,cap,"Off");return;}
+ size_t used=0;
+ for(size_t i=0;i<sizeof(btns)/sizeof(btns[0]);i++){
+  if(mask&btns[i].bit){
+   int n=snprintf(out+used,cap-used,"%s%s",used?" + ":"",btns[i].name);
+   if(n>0&&(size_t)n<cap-used)used+=(size_t)n;
+  }
+ }
+ if(!used)snprintf(out,cap,"0x%X",mask);
+}
+
+static void draw_settings_hotkey(int l){
+ int is_online=(l!=UI_OFFLINE);
+ char buf[64],hold_s[48],up_s[24],dn_s[24],mu_s[24];
+ int en=is_online&&ext_ok?state.hk_enabled:1;
+ int nt=is_online&&ext_ok?state.hk_notify:1;
+ int st=is_online&&ext_ok&&state.hk_step>0?state.hk_step:BTA_HK_DEFAULT_STEP;
+ unsigned hm=is_online&&ext_ok&&state.hk_hold?state.hk_hold:BTA_HK_DEFAULT_HOLD;
+ unsigned ub=is_online&&ext_ok?state.hk_up:BTA_HK_DEFAULT_UP;
+ unsigned db=is_online&&ext_ok?state.hk_down:BTA_HK_DEFAULT_DOWN;
+ unsigned mb=is_online&&ext_ok?state.hk_mute:BTA_HK_DEFAULT_MUTE;
+ hk_fmt_mask(hm,hold_s,sizeof(hold_s));
+ hk_fmt_mask(ub,up_s,sizeof(up_s));
+ hk_fmt_mask(db,dn_s,sizeof(dn_s));
+ hk_fmt_mask(mb,mu_s,sizeof(mu_s));
+
+ outlined_rect(86,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,114,206,"In-Game Shortcut",TEXT);
+ text_r(F_SMALL,600,205,"Saved on console",MUTED);
+ fill(114,222,486,1,BORDER);
+
+ draw_settings_row(HK_ENABLED,110,236,494,50,"In-game control",is_online?(en?"On":"Off"):"Unavailable",en?COL_OK:MUTED,is_online,!is_online);
+ draw_settings_row(HK_HOLD,110,296,494,50,"Hold buttons",is_online?hold_s:"Unavailable",TEXT,is_online,!is_online);
+ snprintf(buf,sizeof(buf),"%d%%",st);
+ draw_settings_row(HK_STEP,110,356,494,50,"Volume step",is_online?buf:"Unavailable",TEXT,is_online,!is_online);
+ draw_settings_row(HK_NOTIFY,110,416,494,50,"Toast notice",is_online?(nt?"On":"Off"):"Unavailable",nt?COL_OK:MUTED,is_online,!is_online);
+
+ fill(114,478,486,1,BORDER);
+ paragraph(F_SMALL,114,503,486,18,"Hold the combo in-game, then press Up/Down to adjust volume. Use the Web UI for any custom hold combo.",MUTED);
+
+ outlined_rect(652,164,542,386,15,BORDER,PANEL);
+ text(F_SECTION,680,206,"Action Buttons",TEXT);
+ if(!is_online)text_r(F_SMALL,1166,205,"Unavailable",MUTED);
+ else if(ext_ok&&state.hk_pad_ok)text_r(F_SMALLB,1166,205,"Pad ready",COL_OK);
+ else if(ext_ok&&state.hk_pad_rc){snprintf(buf,sizeof(buf),"Waiting (0x%x)",(unsigned)state.hk_pad_rc);text_r(F_SMALL,1166,205,buf,COL_WARN);}
+ else text_r(F_SMALL,1166,205,"Waiting for pad",MUTED);
+ fill(680,222,486,1,BORDER);
+
+ draw_settings_row(HK_UP,676,236,494,50,"Volume Up",is_online?up_s:"Unavailable",TEXT,is_online,!is_online);
+ draw_settings_row(HK_DOWN,676,296,494,50,"Volume Down",is_online?dn_s:"Unavailable",TEXT,is_online,!is_online);
+ draw_settings_row(HK_MUTE,676,356,494,50,"Mute toggle",is_online?mu_s:"Unavailable",mb?TEXT:MUTED,is_online,!is_online);
+ draw_settings_row(HK_RESET,676,416,494,50,"Reset shortcut",is_online?"Restore defaults":"Unavailable",ACCENT,0,!is_online);
+
+ fill(680,478,486,1,BORDER);
+ if(notice[0]&&g_now<notice_until){
+  paragraph(F_SMALL,680,503,486,18,notice,COL_WARN);
+ }else{
+  paragraph(F_SMALL,680,503,486,18,"Disabled automatically while the BTAudio4 app is open so menus never conflict.",MUTED);
+ }
+}
+
 static void draw_settings(int l){
  draw_settings_tabs();
  if(settings_tab==SET_TAB_EQ)draw_settings_eq(l);
  else if(settings_tab==SET_TAB_DEVICES)draw_settings_devices(l);
  else if(settings_tab==SET_TAB_PRIVACY)draw_settings_privacy(l);
+ else if(settings_tab==SET_TAB_HOTKEY)draw_settings_hotkey(l);
  else draw_settings_general(l);
 }
 

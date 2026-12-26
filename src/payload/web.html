@@ -42,6 +42,14 @@ body.announcement-open{overflow:hidden}
 </section>
 </div>
 <div id="tab-settings" class="tab-pane" hidden>
+<section class="card">
+<div class="row"><strong>In-game volume shortcut</strong><span class="pill" id="hk-pad">Waiting for pad</span></div>
+<div style="margin:12px 0 10px"><button id="hk-toggle" onclick="toggleHkFlag('enabled','hk_enabled')">Enabled</button><button id="hk-notify" onclick="toggleHkFlag('notify','hk_notify')">Toast: On</button><button id="hk-step-1" onclick="action('hotkey/step/1')">1%</button><button id="hk-step-5" onclick="action('hotkey/step/5')">5%</button><button id="hk-step-10" onclick="action('hotkey/step/10')">10%</button></div>
+<small style="display:block;margin-bottom:6px">Hold combo (pick one or more):</small>
+<div id="hk-hold-row" style="margin-bottom:10px"></div>
+<div class="row" style="margin-top:8px;justify-content:flex-start"><label>Vol + <select id="hk-up" class="inp" onchange="setHkBtn('up',this.value)"></select></label><label>Vol − <select id="hk-down" class="inp" onchange="setHkBtn('down',this.value)"></select></label><label>Mute <select id="hk-mute" class="inp" onchange="setHkBtn('mute',this.value)"></select></label><button class="quiet" style="margin:0" onclick="action('hotkey/reset')">Reset</button></div>
+<small style="display:block;margin-top:8px">Payload-only via libScePad (no plugin needed). Hold the combo in-game, then press your action button. Ignored while the BTAudio4 app is open.</small>
+</section>
 <section class="card"><div class="row"><strong>Auto-disconnect on silence</strong><small id="silence-rem"></small></div><div style="margin:12px 0 8px"><button id="sil-0" onclick="action('silence/0')">Off</button><button id="sil-5" onclick="action('silence/5')">5 min</button><button id="sil-15" onclick="action('silence/15')">15 min</button><button id="sil-30" onclick="action('silence/30')">30 min</button><button id="sil-60" onclick="action('silence/60')">60 min</button></div><small>Fully disconnects the device and restores TV sound after continuous silence.</small></section>
 <section class="card"><div class="row"><div><strong>Diagnostic uploads</strong><p id="diag-status" style="margin:4px 0">Reading preference…</p></div><button id="diag-toggle" onclick="toggleDiag()">Turn off</button></div><small>Controls automatic runtime diagnostic log uploads from both the payload and PS4 app.</small></section>
 <section class="card"><div class="row"><strong>Web UI security</strong><span class="pill" id="sec-badge">Off</span></div><div style="margin:12px 0 8px"><button id="sec-0" onclick="action('security/mode/0')">Off</button><button id="sec-1" onclick="action('security/mode/1')">LAN PIN</button><button id="sec-2" onclick="action('security/mode/2')">Localhost-only</button></div><div class="row" style="margin-top:10px;justify-content:flex-start"><input id="sec-pin-input" class="inp" type="password" inputmode="numeric" maxlength="8" placeholder="4–8 digit PIN" aria-label="New LAN PIN"><button onclick="saveWebPin()">Save PIN</button><button class="danger" onclick="clearWebPin()">Clear PIN</button></div><small id="sec-hint" style="display:block;margin-top:8px">The PS4 app on 127.0.0.1 is always allowed even when LAN security is enabled.</small></section>
@@ -77,6 +85,29 @@ var webPin='';try{webPin=sessionStorage.getItem('bta_pin')||'';}catch(e){}
 var PRESETS=['Low latency · ~24 ms','Balanced · ~35 ms','High stability · ~55 ms'];
 var PRESET_SHORT=['Low latency','Balanced','High stability'];
 var SIL_OPTS=[0,5,15,30,60];
+var HK_HOLD_BTNS=[[0x0400,'L1'],[0x0800,'R1'],[0x0100,'L2'],[0x0200,'R2'],[0x0002,'L3'],[0x0004,'R3'],[0x0008,'Options'],[0x100000,'Touchpad']];
+var HK_ACT_BTNS=[[0,'Off'],[0x0010,'D-pad Up'],[0x0040,'D-pad Down'],[0x0080,'D-pad Left'],[0x0020,'D-pad Right'],[0x0400,'L1'],[0x0800,'R1'],[0x0100,'L2'],[0x0200,'R2'],[0x0002,'L3'],[0x0004,'R3'],[0x1000,'Triangle'],[0x2000,'Circle'],[0x4000,'Cross'],[0x8000,'Square'],[0x0008,'Options'],[0x100000,'Touchpad']];
+var hkUiInit=false;
+function initHkUi(){
+ if(hkUiInit)return;hkUiInit=true;
+ var hr=$('hk-hold-row');
+ for(var i=0;i<HK_HOLD_BTNS.length;i++){
+  (function(bit,lbl){
+   var b=document.createElement('button');b.id='hkh-'+bit;b.textContent=lbl;
+   b.onclick=function(){toggleHkHold(bit);};hr.appendChild(b);
+  })(HK_HOLD_BTNS[i][0],HK_HOLD_BTNS[i][1]);
+ }
+ var sels=['hk-up','hk-down','hk-mute'];
+ for(var s=0;s<sels.length;s++){
+  var el=$(sels[s]);
+  for(var j=0;j<HK_ACT_BTNS.length;j++){
+   var o=document.createElement('option');o.value=HK_ACT_BTNS[j][0];o.textContent=HK_ACT_BTNS[j][1];el.appendChild(o);
+  }
+ }
+}
+function toggleHkFlag(ep,field){if(latest)action('hotkey/'+ep+'/'+(latest[field]?0:1));}
+function toggleHkHold(bit){if(!latest)return;var cur=latest.hk_hold||0,nxt=cur^bit;if(!nxt){$('notice').textContent='Keep at least one hold button.';return;}action('hotkey/hold/'+nxt);}
+function setHkBtn(ep,val){action('hotkey/'+ep+'/'+val);}
 function setPreset(n){action('preset/'+n);}
 var LINK=['Not connected','Connecting','Playing','Connection lost','Can’t connect','Searching'],LCLS=['','warn','live','bad','bad','warn'];
 function $(id){return document.getElementById(id);}
@@ -206,6 +237,17 @@ function refresh(){if(exited||busy||pinLocked)return;request('GET','/api/status'
  $('sec-badge').className='pill '+(sm===0?'':'live');
  for(var mi=0;mi<3;mi++){var mb=$('sec-'+mi);if(mb)mb.className=(sm===mi)?'primary':'';}
  $('sec-hint').textContent=(s.sec_pin_set?'A LAN PIN is saved. ':'No LAN PIN set yet. ')+'The PS4 app on 127.0.0.1 is always allowed.';
+ initHkUi();
+ var hken=s.hk_enabled!==0,hknt=s.hk_notify!==0,hkst=s.hk_step||5,hkhm=s.hk_hold||0;
+ $('hk-toggle').textContent=hken?'Enabled':'Disabled';$('hk-toggle').className=hken?'primary':'';
+ $('hk-notify').textContent='Toast: '+(hknt?'On':'Off');$('hk-notify').className=hknt?'primary':'';
+ [1,5,10].forEach(function(v){var b=$('hk-step-'+v);if(b)b.className=(hkst===v)?'primary':'';});
+ for(var hi=0;hi<HK_HOLD_BTNS.length;hi++){var hb=$('hkh-'+HK_HOLD_BTNS[hi][0]);if(hb)hb.className=(hkhm&HK_HOLD_BTNS[hi][0])?'primary':'';}
+ if(document.activeElement!==$('hk-up'))$('hk-up').value=String(s.hk_up||0);
+ if(document.activeElement!==$('hk-down'))$('hk-down').value=String(s.hk_down||0);
+ if(document.activeElement!==$('hk-mute'))$('hk-mute').value=String(s.hk_mute||0);
+ $('hk-pad').textContent=s.hk_pad_ok?'Pad ready':(s.hk_pad_rc?('Waiting (0x'+((s.hk_pad_rc>>>0).toString(16))+')'):'Waiting for pad');
+ $('hk-pad').className='pill '+(s.hk_pad_ok?'live':(s.hk_pad_rc?'warn':''));
  var lv=typeof s.meter==='number'?s.meter:Math.min(100,s.level*100/32767);$('level').style.width=lv+'%';
  var sig=l===2?(s.quiet_ms>3000?'Connected, but the PS4 is not sending sound yet':(lv>0?'Game audio is reaching your device':'Connected · waiting for game sound')):(l===0?'Ready when you are':'');
  if(l===2&&s.bitpool>0){sig+=' · SBC bp '+s.bitpool+' · drops '+((s.kdrops||0)+(s.ring_drops||0));if(typeof s.asrc_ppm==='number')sig+=' · drift '+(s.asrc_ppm>=0?'+':'')+s.asrc_ppm+' ppm';}

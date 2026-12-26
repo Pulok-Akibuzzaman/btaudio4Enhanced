@@ -598,6 +598,7 @@ static void preset_cycle(void){preset_step(1);}
 static int settings_tab_count(int tab){
  if(tab==SET_TAB_EQ)return EQ_ITEM_COUNT;
  if(tab==SET_TAB_PRIVACY)return PRIV_ITEM_COUNT;
+ if(tab==SET_TAB_HOTKEY)return HK_ITEM_COUNT;
  if(tab==SET_TAB_DEVICES)return profiles_count>0?profiles_count:1;
  return SETTINGS_ITEM_COUNT;
 }
@@ -663,6 +664,56 @@ static void settings_adjust_privacy(int item,int dir,int*sec_pin_digit,char sec_
  }else if(item==PRIV_SEC_PIN){
   if(!online){set_notice("Start the audio payload first.");return;}
   sec_pin_modal=1;*sec_pin_digit=0;memcpy(sec_pin_buf,"0000",5);
+ }
+}
+static void settings_adjust_hotkey(int item,int dir){
+ if(!online){set_notice("Start the audio payload first.");return;}
+ static const unsigned hold_opts[]={
+  BTA_PAD_L1|BTA_PAD_R1,BTA_PAD_L2|BTA_PAD_R2,BTA_PAD_L1|BTA_PAD_L2,
+  BTA_PAD_R1|BTA_PAD_R2,BTA_PAD_L1|BTA_PAD_R3,BTA_PAD_R1|BTA_PAD_L3,
+  BTA_PAD_L3|BTA_PAD_R3,BTA_PAD_TOUCH_PAD,BTA_PAD_OPTIONS,BTA_PAD_L1,BTA_PAD_R1
+ };
+ static const unsigned btn_opts[]={
+  0u,BTA_PAD_UP,BTA_PAD_DOWN,BTA_PAD_LEFT,BTA_PAD_RIGHT,
+  BTA_PAD_L1,BTA_PAD_R1,BTA_PAD_L2,BTA_PAD_R2,BTA_PAD_L3,BTA_PAD_R3,
+  BTA_PAD_TRIANGLE,BTA_PAD_CIRCLE,BTA_PAD_CROSS,BTA_PAD_SQUARE,
+  BTA_PAD_OPTIONS,BTA_PAD_TOUCH_PAD
+ };
+ static const int step_opts[3]={1,5,10};
+ char path[64];
+ if(item==HK_ENABLED){
+  int nv=state.hk_enabled?0:1;
+  state.hk_enabled=nv;snprintf(path,sizeof(path),"/api/hotkey/enabled/%d",nv);action(path);
+ }else if(item==HK_NOTIFY){
+  int nv=state.hk_notify?0:1;
+  state.hk_notify=nv;snprintf(path,sizeof(path),"/api/hotkey/notify/%d",nv);action(path);
+ }else if(item==HK_STEP){
+  int cur=state.hk_step==1?0:(state.hk_step==10?2:1);
+  int ni=(cur+dir+3)%3;
+  state.hk_step=step_opts[ni];snprintf(path,sizeof(path),"/api/hotkey/step/%d",step_opts[ni]);action(path);
+ }else if(item==HK_HOLD){
+  int n=(int)(sizeof(hold_opts)/sizeof(hold_opts[0]));
+  int cur=0;for(int i=0;i<n;i++)if(hold_opts[i]==state.hk_hold)cur=i;
+  unsigned nh=hold_opts[(cur+dir+n)%n];
+  state.hk_hold=nh;snprintf(path,sizeof(path),"/api/hotkey/hold/%u",nh);action(path);
+ }else if(item==HK_UP||item==HK_DOWN||item==HK_MUTE){
+  int n=(int)(sizeof(btn_opts)/sizeof(btn_opts[0]));
+  unsigned cur_b=(item==HK_UP)?state.hk_up:((item==HK_DOWN)?state.hk_down:state.hk_mute);
+  int cur=0;for(int i=0;i<n;i++)if(btn_opts[i]==cur_b)cur=i;
+  int idx=cur;
+  for(int tries=0;tries<n;tries++){
+   idx=(idx+dir+n)%n;
+   if(btn_opts[idx]==0u||!(btn_opts[idx]&state.hk_hold))break;
+  }
+  unsigned nb=btn_opts[idx];
+  const char*ep=(item==HK_UP)?"up":((item==HK_DOWN)?"down":"mute");
+  if(item==HK_UP)state.hk_up=nb;
+  else if(item==HK_DOWN)state.hk_down=nb;
+  else state.hk_mute=nb;
+  snprintf(path,sizeof(path),"/api/hotkey/%s/%u",ep,nb);action(path);
+ }else if(item==HK_RESET){
+  action("/api/hotkey/reset");
+  set_notice("In-game shortcut reset to L1+R1 + Up/Down.");
  }
 }
 static void settings_adjust(int item,int dir){
@@ -1527,6 +1578,10 @@ int main(void){
       logline("settings: clear web pin");action("/api/security/pin-clear");
       set_notice("Web UI PIN cleared.");
      }
+    }else if(settings_tab==SET_TAB_HOTKEY){
+     if(pressed&ORBIS_PAD_BUTTON_RIGHT){if(settings_focus!=HK_RESET)settings_adjust_hotkey(settings_focus,1);}
+     if(pressed&ORBIS_PAD_BUTTON_LEFT){if(settings_focus!=HK_RESET)settings_adjust_hotkey(settings_focus,-1);}
+     if(pressed&ORBIS_PAD_BUTTON_CROSS)settings_adjust_hotkey(settings_focus,1);
     }
    }
   }else{

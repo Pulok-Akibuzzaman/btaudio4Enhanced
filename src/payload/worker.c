@@ -130,6 +130,22 @@ struct app{
  struct bta_eq_cfg st_saved_eq;
  char st_label[48];
  char st_error[64];
+ /* In-game controller volume shortcut (payload-only via libScePad). */
+ struct bta_hotkey_cfg hk;
+ long hk_pad_mod,hk_user_mod;
+ int hk_pad_init,hk_pad_handle,hk_pad_ok,hk_pad_rc,hk_prev_vol,hk_logged;
+ int(*hk_user_init)(void*);
+ int(*hk_get_fg_user)(int*);
+ int(*hk_get_users)(void*);
+ int(*hk_pad_init_fn)(void);
+ int(*hk_pad_priv_fn)(int);
+ int(*hk_pad_get_handle)(int,u32,u32);
+ int(*hk_pad_open)(int,int,int,void*);
+ int(*hk_pad_read_state)(int,void*);
+ int(*hk_pad_close)(int);
+ u64 hk_poll_at,hk_retry_at,hk_hold_since,hk_repeat_at,hk_notify_at;
+ u32 hk_prev_buttons;
+ int hk_last_dir;
 };
 static void lock_state(struct app*a){if(a->mlock)a->mlock(&a->mutex);}
 static void unlock_state(struct app*a){if(a->munlock)a->munlock(&a->mutex);}
@@ -755,6 +771,62 @@ static int parse_signed_arg(const char*p,int*out,unsigned*used_out){
  *out=neg?-v:v;
  *used_out=i;
  return 0;
+}
+static int parse_u32_arg(const char*p,u32*out,unsigned*used_out){
+ u32 v=0;unsigned i=0;
+ while(p[i]>='0'&&p[i]<='9'&&i<10){
+  u32 d=(u32)(p[i]-'0');
+  if(v>429496729U||(v==429496729U&&d>5U))return -1;
+  v=v*10U+d;i++;
+ }
+ if(!i)return -1;
+ *out=v;*used_out=i;return 0;
+}
+#define BTA_HK_MAGIC 0x31594b4841544245ULL
+struct saved_hk_file{
+ u64 magic;
+ struct bta_hotkey_cfg cfg;
+};
+static int hk_valid_step(int s){return s==1||s==5||s==10;}
+static int hk_is_single_btn(u32 b){return b==0||((b&BTA_PAD_ALLOWED)==b&&(b&(b-1U))==0);}
+static void hk_set_defaults(struct bta_hotkey_cfg*c){
+ c->enabled=1;c->notify=1;c->step=BTA_HK_DEFAULT_STEP;c->pad=0;
+ c->hold_mask=BTA_HK_DEFAULT_HOLD;
+ c->up_btn=BTA_HK_DEFAULT_UP;
+ c->down_btn=BTA_HK_DEFAULT_DOWN;
+ c->mute_btn=BTA_HK_DEFAULT_MUTE;
+}
+static int save_hotkey(struct app*a){
+ struct saved_hk_file f;memset(&f,0,sizeof(f));
+ f.magic=BTA_HK_MAGIC;f.cfg=a->hk;f.cfg.pad=0;
+ if(put("/data/bta_audio/hotkey.tmp",&f,sizeof(f))){
+  if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_hk_tmp");wlog_end(a,1);}
+  return -1;
+ }
+ long rrc=sc3(128,(long)"/data/bta_audio/hotkey.tmp",(long)"/data/bta_audio/hotkey.bin",0);
+ if(rrc<0){
+  if(wlog_begin(a,a->clock(),"ERR persist")){wlog_raw(a,"op=save_hk_ren rc=");wlog_dec(a,rrc);wlog_end(a,1);}
+  return -1;
+ }
+ return 0;
+}
+static void load_hotkey(struct app*a){
+ hk_set_defaults(&a->hk);
+ a->hk_pad_handle=-1;a->hk_prev_vol=40;
+ long fd=sc3(5,(long)"/data/bta_audio/hotkey.bin",0,0);
+ if(fd<0)return;
+ struct saved_hk_file f;long n=sc3(3,fd,(long)&f,sizeof(f));closefd(fd);
+ if(n!=(long)sizeof(f)||f.magic!=BTA_HK_MAGIC)return;
+ if(!hk_valid_step(f.cfg.step))f.cfg.step=BTA_HK_DEFAULT_STEP;
+ f.cfg.enabled=f.cfg.enabled?1:0;
+ f.cfg.notify=f.cfg.notify?1:0;
+ f.cfg.pad=0;
+ f.cfg.hold_mask&=BTA_PAD_ALLOWED;
+ if(!f.cfg.hold_mask)f.cfg.hold_mask=BTA_HK_DEFAULT_HOLD;
+ if(!hk_is_single_btn(f.cfg.up_btn)||(f.cfg.up_btn&f.cfg.hold_mask))f.cfg.up_btn=0;
+ if(!hk_is_single_btn(f.cfg.down_btn)||(f.cfg.down_btn&f.cfg.hold_mask))f.cfg.down_btn=0;
+ if(!hk_is_single_btn(f.cfg.mute_btn)||(f.cfg.mute_btn&f.cfg.hold_mask))f.cfg.mute_btn=0;
+ a->hk=f.cfg;
 }
 static int avrcp_to_pct(int raw){if(raw<=0)return 0;if(raw>=127)return 100;return (raw*100+63)/127;}
 static int pct_to_avrcp(int pct){if(pct<=0)return 0;if(pct>=100)return 127;return (pct*127+50)/100;}
@@ -1699,6 +1771,15 @@ static unsigned status(struct app*a,char*out,unsigned cap){
  field(&w,"bass_boost",(int)a->eq.bass_boost);
  field(&w,"night_mode",(int)a->eq.night_mode);
  field(&w,"mono",(int)a->eq.mono);
+ field(&w,"hk_enabled",(int)a->hk.enabled);
+ field(&w,"hk_notify",(int)a->hk.notify);
+ field(&w,"hk_step",(int)a->hk.step);
+ field(&w,"hk_hold",(long)a->hk.hold_mask);
+ field(&w,"hk_up",(long)a->hk.up_btn);
+ field(&w,"hk_down",(long)a->hk.down_btn);
+ field(&w,"hk_mute",(long)a->hk.mute_btn);
+ field(&w,"hk_pad_ok",a->hk_pad_ok);
+ field(&w,"hk_pad_rc",a->hk_pad_rc);
  char mac[13];mac_text(a->target.address,mac);append(&w,",\"selected\":");quoted(&w,mac);append(&w,",\"name\":");quoted(&w,a->target.name);
  append(&w,",\"devices\":[");int first=1;
  for(unsigned i=0;i<a->devices.count;i++){struct bt_device*d=&a->devices.items[i];if(!bt_is_audio(d)&&d->address!=a->target.address)continue;
@@ -1812,6 +1893,172 @@ static void st_tick(struct app*a,u64 now){
   st_apply_stage(a,a->st_step,next,now);
  }
 }
+struct bta_pad_data{
+ u32 buttons;
+ u8 stick_pad[8];
+ u8 quat_vel_acc[40];
+ u8 touch[24];
+ u8 connected;
+ u8 tail[179];
+};
+_Static_assert(__builtin_offsetof(struct bta_pad_data,connected)==76,"OrbisPadData connected offset");
+static void hk_close_pad(struct app*a){
+ if(a->hk_pad_handle>=0&&a->hk_pad_close)a->hk_pad_close(a->hk_pad_handle);
+ a->hk_pad_handle=-1;a->hk_pad_ok=0;
+}
+static int hk_ensure_pad_syms(struct app*a,u64 now){
+ if(a->hk_pad_read_state)return 0;
+ if(!a->hk_user_mod)a->hk_user_mod=load_system_module("/system/common/lib/libSceUserService.sprx");
+ if(!a->hk_pad_mod)a->hk_pad_mod=load_system_module("/system/common/lib/libScePad.sprx");
+ if(!a->hk_pad_mod||!a->hk_user_mod){
+  a->hk_pad_rc=!a->hk_pad_mod?-1001:-1002;
+  if(!a->hk_logged){a->hk_logged=1;if(wlog_begin(a,now,"WARN hk_pad_mod")){wlog_raw(a,"user=");wlog_dec(a,a->hk_user_mod);wlog_raw(a," pad=");wlog_dec(a,a->hk_pad_mod);wlog_end(a,0);}}
+  return -1;
+ }
+#define LOAD_HK(mod,sym,dst) (!sc3(591,(mod),(long)(sym),(long)&(dst))&&(dst))
+ LOAD_HK(a->hk_user_mod,"sceUserServiceInitialize",a->hk_user_init);
+ LOAD_HK(a->hk_user_mod,"sceUserServiceGetForegroundUser",a->hk_get_fg_user);
+ LOAD_HK(a->hk_user_mod,"sceUserServiceGetLoginUserIdList",a->hk_get_users);
+ LOAD_HK(a->hk_pad_mod,"scePadInit",a->hk_pad_init_fn);
+ LOAD_HK(a->hk_pad_mod,"scePadSetProcessPrivilege",a->hk_pad_priv_fn);
+ LOAD_HK(a->hk_pad_mod,"scePadGetHandle",a->hk_pad_get_handle);
+ LOAD_HK(a->hk_pad_mod,"scePadOpen",a->hk_pad_open);
+ LOAD_HK(a->hk_pad_mod,"scePadReadState",a->hk_pad_read_state);
+ LOAD_HK(a->hk_pad_mod,"scePadClose",a->hk_pad_close);
+#undef LOAD_HK
+ if(!a->hk_pad_read_state||(!a->hk_pad_get_handle&&!a->hk_pad_open)){
+  a->hk_pad_rc=-1003;a->hk_pad_read_state=0;
+  if(!a->hk_logged){a->hk_logged=1;if(wlog_begin(a,now,"WARN hk_pad_sym")){wlog_raw(a,"missing");wlog_end(a,0);}}
+  return -1;
+ }
+ return 0;
+}
+static int hk_acquire_pad(struct app*a,u64 now){
+ if(hk_ensure_pad_syms(a,now))return -1;
+ if(!a->hk_pad_init){
+  a->hk_pad_init=1;
+  if(a->hk_user_init)a->hk_user_init(0);
+  int init_rc=a->hk_pad_init_fn?a->hk_pad_init_fn():0;
+  int priv_rc=a->hk_pad_priv_fn?a->hk_pad_priv_fn(1):-1;
+  if(wlog_begin(a,now,"hk_pad_init")){
+   wlog_raw(a,"init=");wlog_hex(a,(u32)init_rc);
+   wlog_raw(a," priv=");wlog_hex(a,(u32)priv_rc);
+   wlog_end(a,0);
+  }
+ }
+ int uids[4]={-1,-1,-1,-1},ucnt=0;
+ int fg=-1;
+ if(a->hk_get_fg_user&&a->hk_get_fg_user(&fg)==0&&fg>=0&&fg!=0xff)uids[ucnt++]=fg;
+ if(a->hk_get_users){
+  int list[4]={-1,-1,-1,-1};
+  if(a->hk_get_users(list)==0){
+   for(int i=0;i<4&&ucnt<4;i++){
+    if(list[i]>=0&&list[i]!=fg)uids[ucnt++]=list[i];
+   }
+  }
+ }
+ if(!ucnt){a->hk_pad_rc=-1004;return -1;}
+ int last_rc=-1005;
+ for(int i=0;i<ucnt;i++){
+  int h=-1;
+  if(a->hk_pad_get_handle)h=a->hk_pad_get_handle(uids[i],0,0);
+  if(h<0&&a->hk_pad_open)h=a->hk_pad_open(uids[i],0,0,0);
+  if(h<0){last_rc=h;continue;}
+  struct bta_pad_data pd;memset(&pd,0,sizeof(pd));
+  int rc=a->hk_pad_read_state(h,&pd);
+  if(rc>=0&&pd.connected){
+   a->hk_pad_handle=h;a->hk_pad_ok=1;a->hk_pad_rc=0;
+   if(wlog_begin(a,now,"hk_pad_open")){wlog_raw(a,"uid=");wlog_dec(a,uids[i]);wlog_raw(a," h=");wlog_dec(a,h);wlog_end(a,0);}
+   return 0;
+  }
+  last_rc=rc<0?rc:-1006;
+  if(a->hk_pad_close)a->hk_pad_close(h);
+ }
+ a->hk_pad_ok=0;a->hk_pad_rc=last_rc;
+ if(!a->hk_logged){
+  a->hk_logged=1;
+  if(wlog_begin(a,now,"WARN hk_pad_open")){wlog_raw(a,"rc=");wlog_hex(a,(u32)last_rc);wlog_end(a,0);}
+ }
+ return -1;
+}
+static void hk_notify_vol(struct app*a,u64 now,int muted_toggle,int force){
+ if(!a->hk.notify)return;
+ if(!force&&a->hk_notify_at&&now<a->hk_notify_at+350000ULL)return;
+ a->hk_notify_at=now;
+ char msg[96];struct writer mw={msg,0,sizeof(msg)};
+ if(muted_toggle&&a->volume==0)append(&mw,"Bluetooth Audio muted");
+ else if(muted_toggle){append(&mw,"Bluetooth Audio unmuted: ");number(&mw,a->volume);append(&mw,"%");}
+ else{
+  append(&mw,"Bluetooth Audio volume: ");number(&mw,a->volume);append(&mw,"%");
+  if(a->volume>100)append(&mw," (boost)");
+ }
+ notify(msg);
+}
+static void hk_change_vol(struct app*a,u64 now,int nv,int muted_toggle,int force_notify){
+ if(nv<0)nv=0;if(nv>BTA_VOL_MAX)nv=BTA_VOL_MAX;
+ if(nv==a->volume&&!muted_toggle)return;
+ if(save_volume(a,nv))return;
+ a->avrcp_retries=0;avrcp_set_volume(a,nv);sync_audio_controls(a);
+ hk_notify_vol(a,now,muted_toggle,force_notify);
+ if(wlog_begin(a,now,"hk_volume")){wlog_raw(a,"vol=");wlog_dec(a,a->volume);wlog_raw(a," mute=");wlog_dec(a,muted_toggle);wlog_end(a,0);}
+}
+static void hk_tick(struct app*a,u64 now){
+ if(!a->hk.enabled){
+  a->hk_hold_since=0;a->hk_prev_buttons=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  return;
+ }
+ if(now<a->hk_poll_at)return;
+ a->hk_poll_at=now+40000ULL;
+ if(a->hk_pad_handle<0){
+  if(now<a->hk_retry_at)return;
+  a->hk_retry_at=now+2000000ULL;
+  if(hk_acquire_pad(a,now))return;
+ }
+ struct bta_pad_data pd;memset(&pd,0,sizeof(pd));
+ int rc=a->hk_pad_read_state(a->hk_pad_handle,&pd);
+ if(rc<0||!pd.connected){
+  a->hk_pad_rc=rc<0?rc:-1006;
+  hk_close_pad(a);a->hk_retry_at=now+2000000ULL;
+  a->hk_hold_since=0;a->hk_prev_buttons=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  return;
+ }
+ a->hk_pad_ok=1;a->hk_pad_rc=0;
+ u32 b=pd.buttons;
+ u32 prev=a->hk_prev_buttons;
+ a->hk_prev_buttons=b;
+ /* Do not hijack buttons while the BTAudio4 app or self-test is focused. */
+ if(st_is_foreground(a,now)||a->st_state==BTA_ST_RUNNING){
+  a->hk_hold_since=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  return;
+ }
+ u32 hold=a->hk.hold_mask;
+ if(!hold||(b&hold)!=hold){
+  a->hk_hold_since=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  return;
+ }
+ if(!a->hk_hold_since){a->hk_hold_since=now;return;}
+ if(now-a->hk_hold_since<120000ULL)return;
+ u32 fresh=b&~prev;
+ int step=(int)a->hk.step;
+ if(!hk_valid_step(step))step=BTA_HK_DEFAULT_STEP;
+ if(a->hk.mute_btn&&(fresh&a->hk.mute_btn)){
+  if(a->volume>0){a->hk_prev_vol=a->volume;hk_change_vol(a,now,0,1,1);}
+  else{int rv=a->hk_prev_vol>0?a->hk_prev_vol:40;hk_change_vol(a,now,rv,1,1);}
+  a->hk_last_dir=0;a->hk_repeat_at=0;
+  return;
+ }
+ int dir=0,edge=0;
+ if(a->hk.up_btn&&(b&a->hk.up_btn)){dir=1;edge=(fresh&a->hk.up_btn)!=0;}
+ else if(a->hk.down_btn&&(b&a->hk.down_btn)){dir=-1;edge=(fresh&a->hk.down_btn)!=0;}
+ if(!dir){a->hk_last_dir=0;a->hk_repeat_at=0;return;}
+ if(edge||dir!=a->hk_last_dir){
+  a->hk_last_dir=dir;a->hk_repeat_at=now+350000ULL;
+  hk_change_vol(a,now,a->volume+dir*step,0,1);
+ }else if(a->hk_repeat_at&&now>=a->hk_repeat_at){
+  a->hk_repeat_at=now+220000ULL;
+  hk_change_vol(a,now,a->volume+dir*step,0,0);
+ }
+}
 static unsigned selftest_json(struct app*a,char*out,unsigned cap){
  static const char*sn[5]={"idle","running","done","cancelled","error"};
  static const char*stepn[3]={"volume","eq_dsp","connect_audio"};
@@ -1847,6 +2094,11 @@ static unsigned native_status(struct app*a,char*out){struct bt_native*n=(void*)o
  for(int i=0;i<BTA_ST_STEP_COUNT;i++)n->st_res[i]=a->st_res[i];
  n->meter_l=a->meter_l;n->meter_r=a->meter_r;
  memcpy(n->st_label,a->st_label,sizeof(n->st_label));
+ n->hk_enabled=(int)a->hk.enabled;n->hk_notify=(int)a->hk.notify;
+ n->hk_step=(int)a->hk.step;n->hk_pad_ok=a->hk_pad_ok;
+ n->hk_hold=a->hk.hold_mask;n->hk_up=a->hk.up_btn;
+ n->hk_down=a->hk.down_btn;n->hk_mute=a->hk.mute_btn;
+ n->hk_pad_rc=a->hk_pad_rc;
  return sizeof(*n);}
 static void response(struct client*c,const char*code,const char*type,const char*body,unsigned n){
  struct writer w={c->output,0,sizeof(c->output)};append(&w,"HTTP/1.1 ");append(&w,code);append(&w,"\r\nContent-Type: ");append(&w,type);append(&w,"\r\nContent-Length: ");number(&w,n);
@@ -2205,6 +2457,59 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||!valid_silence_min(v)){response(c,"400 Bad Request","text/plain","Use 0, 5, 15, 30, or 60.",24);return;}
   if(save_silence(a,v)){response(c,"500 Internal Server Error","text/plain","Cannot save timeout.",20);return;}
  }
+ else if(starts(c->input,"POST /api/hotkey/enabled/")){
+  const char*p=c->input+25;
+  if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Use 0 or 1.",11);return;}
+  a->hk.enabled=(unsigned char)(p[0]-'0');a->hk_hold_since=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/notify/")){
+  const char*p=c->input+24;
+  if((p[0]!='0'&&p[0]!='1')||!starts(p+1," HTTP/1.")){response(c,"400 Bad Request","text/plain","Use 0 or 1.",11);return;}
+  a->hk.notify=(unsigned char)(p[0]-'0');
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/step/")){
+  int v=0;unsigned u=0;const char*p=c->input+22;
+  if(parse_signed_arg(p,&v,&u)||!starts(p+u," HTTP/1.")||!hk_valid_step(v)){response(c,"400 Bad Request","text/plain","Use 1, 5, or 10.",16);return;}
+  a->hk.step=(unsigned char)v;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/hold/")){
+  u32 m=0;unsigned u=0;const char*p=c->input+22;
+  if(parse_u32_arg(p,&m,&u)||!starts(p+u," HTTP/1.")||!m||(m&BTA_PAD_ALLOWED)!=m){response(c,"400 Bad Request","text/plain","Invalid hold button mask.",25);return;}
+  a->hk.hold_mask=m;
+  if(a->hk.up_btn&m)a->hk.up_btn=0;
+  if(a->hk.down_btn&m)a->hk.down_btn=0;
+  if(a->hk.mute_btn&m)a->hk.mute_btn=0;
+  a->hk_hold_since=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/up/")){
+  u32 m=0;unsigned u=0;const char*p=c->input+20;
+  if(parse_u32_arg(p,&m,&u)||!starts(p+u," HTTP/1.")||!hk_is_single_btn(m)){response(c,"400 Bad Request","text/plain","Use one valid button or 0.",26);return;}
+  if(m&a->hk.hold_mask){response(c,"400 Bad Request","text/plain","Button conflicts with hold combo.",33);return;}
+  a->hk.up_btn=m;a->hk_last_dir=0;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/down/")){
+  u32 m=0;unsigned u=0;const char*p=c->input+22;
+  if(parse_u32_arg(p,&m,&u)||!starts(p+u," HTTP/1.")||!hk_is_single_btn(m)){response(c,"400 Bad Request","text/plain","Use one valid button or 0.",26);return;}
+  if(m&a->hk.hold_mask){response(c,"400 Bad Request","text/plain","Button conflicts with hold combo.",33);return;}
+  a->hk.down_btn=m;a->hk_last_dir=0;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/mute/")){
+  u32 m=0;unsigned u=0;const char*p=c->input+22;
+  if(parse_u32_arg(p,&m,&u)||!starts(p+u," HTTP/1.")||!hk_is_single_btn(m)){response(c,"400 Bad Request","text/plain","Use one valid button or 0.",26);return;}
+  if(m&a->hk.hold_mask){response(c,"400 Bad Request","text/plain","Button conflicts with hold combo.",33);return;}
+  a->hk.mute_btn=m;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
+ else if(starts(c->input,"POST /api/hotkey/reset HTTP/1.")){
+  hk_set_defaults(&a->hk);a->hk_hold_since=0;a->hk_last_dir=0;a->hk_repeat_at=0;
+  if(save_hotkey(a)){response(c,"500 Internal Server Error","text/plain","Cannot save shortcut.",21);return;}
+ }
  else if(starts(c->input,"POST /api/pin/")){
   char pin[17];unsigned n=0;const char*p=c->input+14;while(p[n]>='0'&&p[n]<='9'&&n<16){pin[n]=p[n];n++;}
   if(!a->pin_pending||!n||!starts(p+n," HTTP/1.")){wlog_http_rej(a,"pin_bad",c->input);response(c,"400 Bad Request","text/plain","Invalid pairing PIN.",20);return;}
@@ -2446,7 +2751,7 @@ void*bta_worker(void*arg){
  if(resolve("sceKernelUsleep",&a.sleep)||resolve("sceKernelGetProcessTime",&a.clock)||resolve("shm_open",&a.shm)||resolve("mmap",&a.map)||resolve("munmap",&a.unmap)||!a.sleep||!a.clock||!a.shm||!a.map||!a.unmap){closefd(a.listener);return 0;}
  sc3(136,(long)"/data/bta_audio",0777,0);sc3(15,(long)"/data/bta_audio",0777,0);sc3(10,(long)BTA_STOP,0,0);
  if(exists(WORKER_LOG))sc3(128,(long)WORKER_LOG,(long)WORKER_LOG_PREV,0);
- load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);load_profiles(&a);if(a.target.address)apply_profile_for_target(&a);load_security(&a);load_silence(&a);a.diag_opt_out=exists(DIAG_OPT_OUT_PATH)?1:0;a.tv=exists(TV_ON);a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
+ load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);load_profiles(&a);if(a.target.address)apply_profile_for_target(&a);load_security(&a);load_silence(&a);load_hotkey(&a);a.diag_opt_out=exists(DIAG_OPT_OUT_PATH)?1:0;a.tv=exists(TV_ON);a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
  message(&a,"Ready. Select an audio device and press Connect.");notify("Bluetooth Audio is ready and idle. Open the home-screen app, then press Connect. Web controls: http://127.0.0.1:8097/ (or your PS4 IP on port 8097).");
  init_lock(&a);start_sender(&a);
  a.update.map=a.map;a.update.unmap=a.unmap;a.update.sleep=a.sleep;a.update.clock=a.clock;
@@ -2508,6 +2813,7 @@ void*bta_worker(void*arg){
   }
   if(network_ready){network_tick(&a,now);if(a.quit)break;}
   st_tick(&a,now);
+  hk_tick(&a,now);
   if(beat){
    a.level=0;a.heartbeat=now+1000000;
    u32 sh=((u32)a.streaming<<24)|((u32)a.wanted<<20)|((u32)a.preset<<16)|((u32)a.volume<<8)|((u32)a.phase<<4)|((u32)a.tv<<2)|((u32)a.joint<<1)|(u32)(a.muted==1);
@@ -2551,6 +2857,10 @@ void*bta_worker(void*arg){
    wlog_flush(&a,now,0);
   }
   u64 deadline=a.poll_at<a.heartbeat?a.poll_at:a.heartbeat;
+  if(a.hk.enabled){
+   u64 hkd=a.hk_pad_handle<0?(a.hk_retry_at>a.hk_poll_at?a.hk_retry_at:a.hk_poll_at):a.hk_poll_at;
+   if(hkd<deadline)deadline=hkd;
+  }
   if(a.streaming){
    if(a.meter_at<deadline)deadline=a.meter_at;
    if(a.muted==0&&!a.tv&&now<a.stream_at+PRIME_US&&a.stream_at+PRIME_US<deadline)deadline=a.stream_at+PRIME_US;
@@ -2572,6 +2882,7 @@ void*bta_worker(void*arg){
  closefd(a.listener);a.listener=-1;
  closefd(a.bt);a.bt=-1;
  closefd(a.hdmi);a.hdmi=-1;
+ hk_close_pad(&a);
  bta_update_stop(&a.update);
  diag_stop(&a.diag);
  if(a.cond_rc==0)a.destroy_cond(&a.audio_cond);
