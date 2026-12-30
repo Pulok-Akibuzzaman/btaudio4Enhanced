@@ -6,7 +6,7 @@
 #define BTA_UPDATE_PATH "/api/update"
 #define BTA_UPDATE_INTERVAL_US 60000000ULL
 #define BTA_RELEASE_BODY_CAP 65536U
-#define BTA_GITHUB_LATEST_URL "https://api.github.com/repos/alexutzusoft/btaudio4/releases/latest"
+#define BTA_GITHUB_LATEST_URL "https://api.github.com/repos/Pulok-Akibuzzaman/btaudio4Enhanced/releases/latest"
 
 #define BTA_UPD_NONE     0
 #define BTA_UPD_LATEST   1
@@ -275,8 +275,8 @@ static inline void bta_extract_pkg_asset(const char *json, size_t len, struct bt
         } else if (c == '}' || c == ']') {
             if (in_assets && c == '}' && depth == assets_depth + 1) {
                 /* Prefer GitHub's API asset url (small 302 headers) over github.com (huge CSP header). */
-                static const char api_prefix[] = "https://api.github.com/repos/alexutzusoft/btaudio4/releases/assets/";
-                static const char browser_prefix[] = "https://github.com/alexutzusoft/btaudio4/releases/download/";
+                static const char api_prefix[] = "https://api.github.com/repos/Pulok-Akibuzzaman/btaudio4Enhanced/releases/assets/";
+                static const char browser_prefix[] = "https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/";
                 const char *chosen_url = bta_matches(cur_api_url, api_prefix, sizeof(api_prefix) - 1)
                     ? cur_api_url : bta_matches(cur_url, browser_prefix, sizeof(browser_prefix) - 1) ? cur_url : 0;
                 if (chosen_url && bta_safe_filename(cur_name) && bta_ends_with_ci(cur_name, ".pkg")) {

@@ -10,6 +10,12 @@ Only the **most fragile** checks. Add newer versions at the top (like [CHANGELOG
 
 ---
 
+## [v3.1.2]
+
+- [ ] **No refused/relink loop** - connect the GTS-1468 / `BT SPEAKER`, confirm audio plays past 30 seconds without "The PS4 stopped accepting audio..." and that `worker.log` shows `bt_prepare: stage=deferred`, accepted audio, then `bt_prepare: stage=after_flow`
+- [ ] **Version check** - app header and web UI show the fork's release status (no **Version mismatch**); `GET /api/update` reports this repository's latest tag
+- [ ] **Regression** - TV mute/capture fallback, Joint Stereo, reconnect, and saved profiles still work as in v3.1.1
+
 ## [v3.1.1]
 
 - [ ] **Playback survives TV mute** — connect a Bluetooth speaker, confirm audio continues past 30 seconds with TV sound muted, and toggle TV sound on/off without the capture ring stalling

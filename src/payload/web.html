@@ -289,7 +289,7 @@ function showReleaseStatus(tag){
   box.className='card upd-warn';box.style.display='block';
   var t=document.createElement('strong');t.textContent='Update available: '+fmtV(tag);box.appendChild(t);
   var p=document.createElement('p');p.textContent='You are on '+fmtV(cur)+'. Please update as soon as possible, as newer releases may include bug fixes and improvements.';box.appendChild(p);
-  var p2=document.createElement('p');var a=document.createElement('a');a.href='https://github.com/alexutzusoft/btaudio4/releases/latest';a.target='_blank';a.rel='noopener noreferrer';a.textContent='Download latest release on GitHub';p2.appendChild(a);box.appendChild(p2);
+  var p2=document.createElement('p');var a=document.createElement('a');a.href='https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/latest';a.target='_blank';a.rel='noopener noreferrer';a.textContent='Download latest release on GitHub';p2.appendChild(a);box.appendChild(p2);
   $('release-note').textContent=' · Update available ('+fmtV(tag)+')';
  }else if(c<0){
   box.className='card upd-info';box.style.display='block';

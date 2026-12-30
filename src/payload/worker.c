@@ -17,6 +17,10 @@ int bta_apply_patch(void);
  * also stop or silence that capture on some consoles/firmwares, so a mute is
  * only kept if capture keeps advancing and producing audio while muted. */
 #define PRIME_US 2000000
+/* Apply the 3-slot link widening only after A2DP audio has actually been accepted.
+ * Widening a fresh link before the stream opens leaves the driver stream unopened on
+ * some speakers (every send then returns 0); deferring it preserves the proven order. */
+#define WIDEN_DELAY_US 2000000ULL
 #define MUTE_PROBE_US 250000ULL
 #define MUTE_BLOCK_MARKER "/data/bta_audio/mute_blocks_capture"
 /* One cycle of a sine at ~8000/32767 (~24%) full scale for the safe test tone. */
@@ -27,7 +31,7 @@ struct client{long fd;u64 deadline;u32 used,sent,total;int loopback;char input[B
 struct second{u32 seq,t,pkts,refused,failed,late8,late16,late50,maxgap_us,maxsend_us,maxback_ms,peak,rc_full,rc_one,rc_other,maxref_ms,silent,maxsched_us,wp_moves,nonzero_pkts,nan_samples,clipped,min_avail,max_avail,zero_avail,ring_drops;};
 enum audio_fault{AUDIO_OK,AUDIO_RING_RESET,AUDIO_RELINK,AUDIO_LINK_LOST};
 struct audio_stats{
- u64 packets,errors,resyncs,ok_at,refused_since;
+ u64 packets,errors,resyncs,ok_at,flow_at,refused_since;
  long last_rc,other_rc;
  unsigned level,meter_peak;
  int asrc_ppm,kern_pending,kern_neg_rate;
@@ -73,7 +77,8 @@ struct app{
   * waiting to be sent. refused: the driver returned 0. failed: it returned an error. */
  struct second secs[128],cur;
  u32 sec_seq;u64 sec_start;u64 refused_since;u32 relinks_total;
- u64 stream_at,test_until;
+ u64 stream_at,test_until,flow_at;
+ int widened;
  struct audio_stream audio;
  void*mutex,*audio_cond,*sender_thread;
  int(*mlock)(void**),(*munlock)(void**),(*wait_audio)(void**,void**),(*signal_audio)(void**);
@@ -188,7 +193,7 @@ static void sync_audio_controls(struct app*a){
 }
 static void copy_audio_stats(struct app*a,const struct audio_stats*s){
  a->packets=s->packets;a->errors=s->errors;a->resyncs=s->resyncs;
- a->ok_at=s->ok_at;a->refused_since=s->refused_since;a->last_rc=s->last_rc;a->other_rc=s->other_rc;
+ a->ok_at=s->ok_at;a->flow_at=s->flow_at;a->refused_since=s->refused_since;a->last_rc=s->last_rc;a->other_rc=s->other_rc;
  a->level=s->level;a->meter_peak=s->meter_peak;
  a->asrc_ppm=s->asrc_ppm;a->kern_pending=s->kern_pending;a->kern_neg_rate=s->kern_neg_rate;
  a->kern_ring_drops=s->kern_ring_drops;
@@ -447,7 +452,7 @@ static void stop_audio(struct app*a){
  long sil_rc=0;
  if(a->streaming){short silence[384];memset(silence,0,sizeof(silence));struct audio_req q={a->target.address,silence,sizeof(silence),0,0};sil_rc=sc3(54,a->bt,0x80206216,(long)&q);}
  a->mute_probe_at=0;a->mute_stall_since=0;a->mute_check_wp=0;a->mute_verify=0;
- a->streaming=0;a->phase=0;a->level=0;a->meter=0;a->meter_l=0;a->meter_r=0;a->meter_peak=0;a->meter_peak_l=0;a->meter_peak_r=0;a->pin_pending=0;a->test_until=0;a->volume_synced=0;a->avrcp_pending=0;a->avrcp_retries=0;a->audio.volume_synced=0;a->kern_pending=0;a->asrc_ppm=0;mute(a,0);
+ a->streaming=0;a->phase=0;a->level=0;a->meter=0;a->meter_l=0;a->meter_r=0;a->meter_peak=0;a->meter_peak_l=0;a->meter_peak_r=0;a->pin_pending=0;a->test_until=0;a->flow_at=0;a->widened=0;a->volume_synced=0;a->avrcp_pending=0;a->avrcp_retries=0;a->audio.volume_synced=0;a->kern_pending=0;a->asrc_ppm=0;mute(a,0);
  if(a->ring){a->unmap(a->ring,0x10000);a->ring=0;}closefd(a->shmfd);a->shmfd=-1;
  if(was_streaming&&wlog_begin(a,a->clock(),"audio_stop")){
   wlog_raw(a,"packets=");wlog_dec(a,(long)a->packets);wlog_raw(a," errors=");wlog_dec(a,(long)a->errors);
@@ -976,7 +981,7 @@ static void start_audio(struct app*a){
   retry(a,"The PS4 audio stream has an unexpected format.");return;
  }
  unsigned init_avail=writepos>=readpos?writepos-readpos:0xfff0-readpos+writepos;
- a->streaming=1;a->phase=3;a->refused_since=0;a->errors=0;a->stream_at=a->clock();a->test_until=0;
+ a->streaming=1;a->phase=3;a->refused_since=0;a->errors=0;a->stream_at=a->clock();a->test_until=0;a->flow_at=0;a->widened=0;
  a->mute_probe_at=0;a->mute_stall_since=0;a->mute_check_wp=writepos;a->mute_verify=0;
  a->shm_silence_sec=0;a->full_diag_on_bad=0;
  if(!a->sec_start)a->sec_start=a->stream_at;
@@ -1114,23 +1119,11 @@ static void bluetooth_tick(struct app*a,u64 now){
    a->prev_btstate=a->btstate;a->btstate_at=now;
   }
   if(a->btstate>=5&&a->btstate<=6){a->pin_pending=0;
-   if(exists(NO_WIDEN)){
-    a->packet_rc=0;/* diagnostic: leave controller link params untouched */
-    if(wlog_begin(a,now,"WARN bt_prepare")){wlog_raw(a,"skipped=NO_WIDEN mac=");wlog_mac(a,address);wlog_raw(a," btstate=");wlog_dec(a,a->btstate);wlog_end(a,1);}
-   }else{
-    struct bt_prep_diag pd;memset(&pd,0,sizeof(pd));
-    a->packet_rc=bt_prepare_diag(address,&pd);
-    wlog_koff(a,now,a->packet_rc!=0);
-    if(wlog_begin(a,now,a->packet_rc?"ERR bt_prepare":(pd.skipped?"WARN bt_prepare":"bt_prepare"))){
-     wlog_raw(a,"rc=");wlog_dec(a,a->packet_rc);wlog_raw(a," skipped=");wlog_dec(a,pd.skipped);
-     wlog_raw(a," btstate=");wlog_dec(a,a->btstate);wlog_raw(a," conn_state=");wlog_dec(a,(long)pd.conn_state);
-     wlog_raw(a," policy=");wlog_hex(a,pd.conn_policy);wlog_raw(a," hdl=");wlog_hex(a,pd.handle);
-     wlog_raw(a," svc=");wlog_hex(a,pd.dev_services);wlog_raw(a," lps_rc=");wlog_dec(a,pd.lps_rc);
-     wlog_raw(a," role_rc=");wlog_dec(a,pd.role_rc);wlog_end(a,a->packet_rc!=0||pd.skipped);
-    }
-    if(pd.slot_count>0)wlog_conn_slots(a,now,"prep",pd.slot_count,pd.slots);
-    if(a->packet_rc){wlog_bt_full(a,now,"prep_err",address,1);retry(a,"No supported Bluetooth audio link. Retrying shortly.");wlog_phase(a,now);return;}
-   }
+   /* Do not widen the fresh link before the A2DP stream exists. Some speakers never
+    * open the stream after a pre-stream 3-slot widening (every send returns 0). The
+    * widening/LPS/role-switch pass is deferred until audio is flowing (collect_audio). */
+   a->packet_rc=0;
+   if(wlog_begin(a,now,"bt_prepare")){wlog_raw(a,"stage=deferred btstate=");wlog_dec(a,a->btstate);wlog_end(a,0);}
    a->phase=2;a->deadline=now+400000;}
   else if(now>=a->deadline){
    if(wlog_begin(a,now,"WARN connect_timeout")){wlog_raw(a,"btstate=");wlog_dec(a,a->btstate);wlog_raw(a," dt_ms=");wlog_dec(a,(long)((now-a->btstate_at)/1000));wlog_end(a,1);}
@@ -1490,7 +1483,7 @@ static unsigned audio_tick(struct app*a,u64 now){
    }
    if(++st->errors>20)__atomic_store_n(&s->fault,AUDIO_LINK_LOST,__ATOMIC_RELEASE);
   }else if(rc>0){
-   st->errors=0;st->packets++;st->ok_at=send_at;
+   st->errors=0;st->packets++;st->ok_at=send_at;if(!st->flow_at)st->flow_at=send_at;
    if(peak>st->meter_peak)st->meter_peak=peak;
    if(!testing){
     for(unsigned k=0;k<192;k++){
@@ -1770,6 +1763,27 @@ static void collect_audio(struct app*a,u64 now,int beat){
   else if(a->mute_blocked){if(a->muted)mute(a,0);}
   else if(!a->muted)begin_mute(a,now);
  }
+ /* Once the stream is open and accepted packets are flowing, apply the deferred
+  * widening/LPS/role-switch pass once, a couple of seconds in. */
+ if(a->streaming&&fault==AUDIO_OK&&!a->widened&&a->flow_at&&now>=a->flow_at+WIDEN_DELAY_US){
+  a->widened=1;
+  if(a->no_widen||exists(NO_WIDEN)){
+   a->packet_rc=0;
+   if(wlog_begin(a,now,"WARN bt_prepare")){wlog_raw(a,"skipped=NO_WIDEN stage=after_flow mac=");wlog_mac(a,a->target.address);wlog_raw(a," btstate=");wlog_dec(a,a->btstate);wlog_end(a,1);}
+  }else{
+   struct bt_prep_diag pd;memset(&pd,0,sizeof(pd));
+   a->packet_rc=bt_prepare_diag(a->target.address,&pd);
+   wlog_koff(a,now,a->packet_rc!=0);
+   if(wlog_begin(a,now,a->packet_rc?"ERR bt_prepare":(pd.skipped?"WARN bt_prepare":"bt_prepare"))){
+    wlog_raw(a,"stage=after_flow rc=");wlog_dec(a,a->packet_rc);wlog_raw(a," skipped=");wlog_dec(a,pd.skipped);
+    wlog_raw(a," btstate=");wlog_dec(a,a->btstate);wlog_raw(a," conn_state=");wlog_dec(a,(long)pd.conn_state);
+    wlog_raw(a," policy=");wlog_hex(a,pd.conn_policy);wlog_raw(a," hdl=");wlog_hex(a,pd.handle);
+    wlog_raw(a," svc=");wlog_hex(a,pd.dev_services);wlog_raw(a," lps_rc=");wlog_dec(a,pd.lps_rc);
+    wlog_raw(a," role_rc=");wlog_dec(a,pd.role_rc);wlog_end(a,a->packet_rc!=0||pd.skipped);
+   }
+   if(pd.slot_count>0)wlog_conn_slots(a,now,"prep",pd.slot_count,pd.slots);
+  }
+ }
 }
 /* Bounded JSON writer. Values are numbers and fixed internal strings only. */
 struct writer{char*b;unsigned used,cap;};
@@ -1835,7 +1849,7 @@ static int quiet_for_ms(struct app*a,u64 now){if(!a->streaming||now<a->ok_at)ret
 static unsigned status(struct app*a,char*out,unsigned cap){
  u64 now=a->clock();
  struct writer w={out,0,cap};append(&w,"{\"version\":\"" BTA_VERSION "\",\"message\":");quoted(&w,a->message);field(&w,"sender",a->sender_alive);field(&w,"sender_prio",__atomic_load_n(&a->sender_prio,__ATOMIC_RELAXED));field(&w,"thread_rc",a->thread_rc);field(&w,"prio_rc",a->prio_rc);field(&w,"aff_rc",a->aff_rc);field(&w,"pi_rc",a->pi_rc);
- field(&w,"volume",a->volume);field(&w,"volume_synced",a->volume_synced);field(&w,"wanted",a->wanted);field(&w,"streaming",a->streaming);field(&w,"tv_enabled",a->tv);field(&w,"joint",a->joint);field(&w,"preset",a->preset);field(&w,"send_type",a->joint?4:3);field(&w,"relinks",a->relinks_total);field(&w,"refused_ms",a->refused_since?(long)((now-a->refused_since)/1000):0);field(&w,"hdmi_muted",a->muted==1);field(&w,"hdmi_mute_blocked",a->mute_blocked);field(&w,"scanning",a->scanning);field(&w,"pin_pending",a->pin_pending);field(&w,"test",now<a->test_until);field(&w,"link",link_state(a));field(&w,"attempts",a->attempts);field(&w,"retry_ms",retry_in_ms(a,now));field(&w,"meter",a->meter);field(&w,"quiet_ms",quiet_for_ms(a,now));field(&w,"level",a->level);field(&w,"packets",a->packets);field(&w,"errors",a->errors);field(&w,"resyncs",a->resyncs);field(&w,"patch_rc",a->patch_rc);field(&w,"packet_rc",a->packet_rc);field(&w,"connect_rc",a->connect_rc);field(&w,"audio_rc",a->last_rc);field(&w,"hdmi_rc",a->hdmi_rc);field(&w,"bt_state",a->btstate);field(&w,"no_widen",a->no_widen);field(&w,"bitpool",a->bp_cur);field(&w,"kdrops",a->bp_last_drops);field(&w,"ring_drops",a->kern_ring_drops);field(&w,"kern_q",a->kern_pending);field(&w,"asrc_ppm",a->asrc_ppm);field(&w,"neg_rate",a->kern_neg_rate);field(&w,"uptime_us",a->clock());field(&w,"list_rc",a->list_rc);
+ field(&w,"volume",a->volume);field(&w,"volume_synced",a->volume_synced);field(&w,"wanted",a->wanted);field(&w,"streaming",a->streaming);field(&w,"tv_enabled",a->tv);field(&w,"joint",a->joint);field(&w,"preset",a->preset);field(&w,"send_type",a->joint?4:3);field(&w,"relinks",a->relinks_total);field(&w,"refused_ms",a->refused_since?(long)((now-a->refused_since)/1000):0);field(&w,"hdmi_muted",a->muted==1);field(&w,"hdmi_mute_blocked",a->mute_blocked);field(&w,"scanning",a->scanning);field(&w,"pin_pending",a->pin_pending);field(&w,"test",now<a->test_until);field(&w,"link",link_state(a));field(&w,"attempts",a->attempts);field(&w,"retry_ms",retry_in_ms(a,now));field(&w,"meter",a->meter);field(&w,"quiet_ms",quiet_for_ms(a,now));field(&w,"level",a->level);field(&w,"packets",a->packets);field(&w,"errors",a->errors);field(&w,"resyncs",a->resyncs);field(&w,"patch_rc",a->patch_rc);field(&w,"packet_rc",a->packet_rc);field(&w,"widened",a->widened);field(&w,"connect_rc",a->connect_rc);field(&w,"audio_rc",a->last_rc);field(&w,"hdmi_rc",a->hdmi_rc);field(&w,"bt_state",a->btstate);field(&w,"no_widen",a->no_widen);field(&w,"bitpool",a->bp_cur);field(&w,"kdrops",a->bp_last_drops);field(&w,"ring_drops",a->kern_ring_drops);field(&w,"kern_q",a->kern_pending);field(&w,"asrc_ppm",a->asrc_ppm);field(&w,"neg_rate",a->kern_neg_rate);field(&w,"uptime_us",a->clock());field(&w,"list_rc",a->list_rc);
  field(&w,"diag_sent",(long)__atomic_load_n(&a->diag.sent_bytes,__ATOMIC_RELAXED));
  field(&w,"diag_chunks",(long)__atomic_load_n(&a->diag.sent_chunks,__ATOMIC_RELAXED));
  field(&w,"diag_failed",(long)__atomic_load_n(&a->diag.failed_sends,__ATOMIC_RELAXED));

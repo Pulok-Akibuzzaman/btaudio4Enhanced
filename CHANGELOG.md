@@ -4,6 +4,11 @@ All notable changes and commits for **BTAudio4**, ordered reverse-chronologicall
 
 ---
 
+## [v3.1.2] - 2026-12-30
+- **Fixed repeated "The PS4 stopped accepting audio... Reconnecting..." relinks**: Deferred the one-time link widening/LPS/role-switch pass (`bt_prepare_diag`) from connection phase 1 until A2DP audio has actually been accepted for 2 seconds (`flow_at` + `WIDEN_DELAY_US`), matching the proven stream-first/widen-after order. Premature 3-slot widening on a fresh link left some speakers' driver stream unopened, so every send returned `0` and triggered `relink()` every 4 seconds. Added `bt_prepare: stage=deferred` / `stage=after_flow` logs, exposed `widened` in `/api/status`, preserved `/data/bta_audio/no_widen`, and left all existing rejection/relink limits unchanged.
+- **Fixed false "Version mismatch"**: Pointed release checks (`BTA_GITHUB_LATEST_URL`), GitHub asset URL prefixes (`src/common/version_check.h`), and the web UI download link (`src/payload/web.html`) at `Pulok-Akibuzzaman/btaudio4Enhanced` instead of upstream `alexutzusoft/btaudio4`, whose older v3.1.0 latest release made this fork's newer version display as a version mismatch.
+- Bumped `BTA_VERSION` to `3.1.2`; rebuilt and validated the PKG locally. Physical PS4 + GTS-1468 hardware verification remains pending.
+
 ## [v3.1.1] - 2026-12-30
 - **Fixed Bluetooth audio stopping after a few seconds**: The default TV-mute path sent the hardware HDMI mute ioctl after the 2-second priming window; on affected consoles that also stopped `/shm_acap.full` from advancing, leaving the Bluetooth link connected but the sender without capture audio. The worker now watches the capture write position after muting, immediately unmutes and logs `WARN hdmi_mute_blocks_capture` if capture freezes, verifies that unmuting restores capture before persisting `/data/bta_audio/mute_blocks_capture`, and reports `hdmi_mute_blocked` in `/api/status` plus the web/app UI. Added mute/recovery diagnostics and README root-cause notes; TV mute remains available when capture is unaffected.
 

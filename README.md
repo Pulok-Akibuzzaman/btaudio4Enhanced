@@ -8,13 +8,13 @@ Homebrew for a **jailbroken PS4** running GoldHEN. Sends game audio from the con
 
 Get the latest release from [GitHub Releases](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/latest).
 
-Current release: [**v3.1.1**](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.1)
+Current release: [**v3.1.2**](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.2)
 
-- [BTAudio4-3.1.1.pkg](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.pkg) — home-screen app package (recommended)
-- [BTAudio4-3.1.1.bin](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.bin) — flat payload for BinLoader
-- [BTAudio4-3.1.1.elf](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.elf) — PIE ELF payload for GoldHEN PayLoader / `elfldr`
+- [BTAudio4-3.1.2.pkg](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.2/BTAudio4-3.1.2.pkg) — home-screen app package (recommended)
+- [BTAudio4-3.1.2.bin](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.2/BTAudio4-3.1.2.bin) — flat payload for BinLoader
+- [BTAudio4-3.1.2.elf](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.2/BTAudio4-3.1.2.elf) — PIE ELF payload for GoldHEN PayLoader / `elfldr`
 
-This release includes the **Bluetooth audio stopping after a few seconds** fix described below. See [CHANGELOG.md](CHANGELOG.md) for the full history.
+This release includes the **deferred Bluetooth link widening** fix for speakers that refused every audio send and relinked in a loop, the **version mismatch** URL fix (both described below), and the v3.1.1 **Bluetooth audio stopping after a few seconds** fix. See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 ## Install
 
@@ -22,9 +22,9 @@ Requirements: jailbroken PS4, **GoldHEN** with **FTP (port 2121)** and **BinLoad
 
 ### Option A: Home-screen app (PKG)
 
-`BTAudio4-3.1.1.pkg` installs **BTAudio4** (`BTAD00001`) and bundles the payload.
+`BTAudio4-3.1.2.pkg` installs **BTAudio4** (`BTAD00001`) and bundles the payload.
 
-1. Download `BTAudio4-3.1.1.pkg` from the [v3.1.1 release](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.1) and copy it to `/data/pkg/BTAudio4-3.1.1.pkg` via FTP (or install from USB).
+1. Download `BTAudio4-3.1.2.pkg` from the [v3.1.2 release](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.2) and copy it to `/data/pkg/BTAudio4-3.1.2.pkg` via FTP (or install from USB).
 2. On the PS4, open **GoldHEN → Debug Settings → Package Installer** and install the PKG. If asked whether you want to continue installing, select **Yes**.
 3. Ensure **BinLoader (port 9090)** is enabled, then launch **Bluetooth Audio** from the home screen.
 
@@ -37,13 +37,13 @@ The payload checks GitHub for release metadata at startup and every minute, and 
 Send the flat payload directly from your PC (do not open a bare connection to port 9090, as BinLoader only accepts one payload per jailbreak):
 
 ```powershell
-python tools/deploy/payload.py build/BTAudio4-3.1.1.bin --host <PS4_IP> --connect
+python tools/deploy/payload.py build/BTAudio4-3.1.2.bin --host <PS4_IP> --connect
 ```
 
 Optional GoldHEN AutoRun install:
 
 ```powershell
-python tools/deploy/autorun.py --host <PS4_IP> --payload build/BTAudio4-3.1.1.bin
+python tools/deploy/autorun.py --host <PS4_IP> --payload build/BTAudio4-3.1.2.bin
 python tools/deploy/autorun.py --host <PS4_IP> --disable-autorun   # undo
 ```
 
@@ -57,6 +57,27 @@ Put your audio device in pairing mode, then pair and connect using either:
 - If a device connects with no sound, try reconnecting or toggling **Joint Stereo** off per device in the web UI.
 - If a pair won't appear in scans, remove it in **Settings → Devices → Bluetooth Devices** first, then put it back in pairing mode.
 - Runtime state and logs live in `/data/bta_audio/` (check `/data/bta_audio/app.log` if the service fails to start).
+
+## Fix: Bluetooth audio refused / relink loop and version mismatch (v3.1.2)
+
+**Symptoms.** On some Bluetooth speakers (including GTS-1468 / `BT SPEAKER`), the app announced the device as connected and then showed "The PS4 stopped accepting audio for BT SPEAKER. Reconnecting..." and retried in 3 seconds. The app/web UI also showed a **Version mismatch** notice.
+
+**Root cause (refusal/relink).** In `src/payload/worker.c`, the link-widening pass (`bt_prepare_diag`: HCI packet-type/policy `0x40f`/`0x3c18`, LPS, role switch) ran in connection phase 1 immediately after the link came up, before the A2DP stream had opened. Some controllers/devices never open the stream after that pre-stream 3-slot widening; every audio send (`0x80206216`) then returns `0` (refused). After 4 seconds of continuous refusal the worker runs `relink()`, drops the link, reconnects, applies the same premature widening, and repeats.
+
+**Root cause (version mismatch).** Release checks and download links in `src/common/version_check.h` and `src/payload/web.html` still pointed at the upstream `alexutzusoft/btaudio4` repository, whose latest release (v3.1.0) is older than this fork's v3.1.1. The app consequently classified the newer local version as `BTA_UPD_MISMATCH` and displayed **Version mismatch**.
+
+**Fix.**
+- Connection phase 1 now only waits for the link and starts the audio path on a plain link; it logs `bt_prepare: stage=deferred`.
+- Once the sender reports accepted packets for 2 seconds (`flow_at` + `WIDEN_DELAY_US`, exposed as `widened` in `/api/status`), the housekeeping worker performs the one-time widening/LPS/role-switch pass (`bt_prepare: stage=after_flow`) on the open stream. It still respects `/data/bta_audio/no_widen` and reports skipped/no-widen results in the log/status. No delays, busy loops, or extra reconnect loops were added; the existing refusal/relink logic is unchanged.
+- Release checks (`BTA_GITHUB_LATEST_URL`, redirect/asset URL prefixes, and the web UI download link) now point at `Pulok-Akibuzzaman/btaudio4Enhanced`, so the app/web UI compare against this fork's own releases instead of upstream's older v3.1.0 and no longer show a false **Version mismatch**.
+
+**Verification performed.** Fresh payload `.bin`/`.elf` and PKG were built from the modified source with `tools/build/payload.ps1` and `tools/build/pkg.ps1`; the PKG passed `PkgTool.Core.exe pkg_validate` (Title ID `BTAD00001`, content ID `IV0000-BTAD00001_00-BTAUDIO000000001`, title `BTAudio4` unchanged). The web UI inline script was syntax-checked with Node. **Physical PS4 + GTS-1468 speaker testing is still unverified** (no console/speaker hardware available here); confirm the `bt_prepare: stage=deferred` -> accepted audio -> `bt_prepare: stage=after_flow` sequence in `/data/bta_audio/worker.log` on hardware.
+
+| File | Size (bytes) | SHA-256 |
+|---|---:|---|
+| `build/BTAudio4-3.1.2.bin` | 246,433 | `3319DBC36CA91FB65BF38AD0A909C5E9C53B52CC27D8A409173377D6A8663E0E` |
+| `build/BTAudio4-3.1.2.elf` | 263,944 | `7BCBC81D880CE45C70EC17538C8E78F3FF968DACAC629F7E6C23FD38F63CA030` |
+| `build/BTAudio4-3.1.2.pkg` | 6,619,136 | `E525335728F9F048682C494D2FFE4B2F0325B4114FB67B91BE41967866390C5D` |
 
 ## Fix: Bluetooth audio stopping after a few seconds (v3.1.1)
 
@@ -143,9 +164,9 @@ To help diagnose Bluetooth, kernel-offset, and audio-stuttering issues across di
 
 | Path | Description |
 |---|---|
-| `BTAudio4-3.1.1.pkg` | Release home-screen PKG (bundles `BTA-Audio.elf`); built locally to `build/` |
-| `BTAudio4-3.1.1.elf` | Release PIE ELF payload (GoldHEN PayLoader / `elfldr`); built locally to `build/` |
-| `BTAudio4-3.1.1.bin` | Release flat payload (raw binary loaders); built locally to `build/` |
+| `BTAudio4-3.1.2.pkg` | Release home-screen PKG (bundles `BTA-Audio.elf`); built locally to `build/` |
+| `BTAudio4-3.1.2.elf` | Release PIE ELF payload (GoldHEN PayLoader / `elfldr`); built locally to `build/` |
+| `BTAudio4-3.1.2.bin` | Release flat payload (raw binary loaders); built locally to `build/` |
 | `src/app/` | OpenOrbis home-screen app source and PC UI harness |
 | `src/assets/` | Asset generator (`generate.py`) and font/SVG sources (`art/`) |
 | `src/common/` | Shared C headers (protocol, version, UID, announcements) |
@@ -161,15 +182,15 @@ Requires Python 3.10 or newer (`pillow` and `resvg-py==0.5.0`), LLVM (`clang` / 
 ```powershell
 # Windows
 python -m pip install pillow resvg-py==0.5.0
-powershell -ExecutionPolicy Bypass -File tools/build/payload.ps1      # builds build/BTAudio4-3.1.1.bin and .elf
-powershell -ExecutionPolicy Bypass -File tools/build/pkg.ps1          # builds build/BTAudio4-3.1.1.pkg
+powershell -ExecutionPolicy Bypass -File tools/build/payload.ps1      # builds build/BTAudio4-3.1.2.bin and .elf
+powershell -ExecutionPolicy Bypass -File tools/build/pkg.ps1          # builds build/BTAudio4-3.1.2.pkg
 ```
 
 ```bash
 # Linux
 python3 -m pip install pillow resvg-py==0.5.0
-./tools/build/payload.sh                                              # builds build/BTAudio4-3.1.1.bin and .elf
-./tools/build/pkg.sh                                                  # builds build/BTAudio4-3.1.1.pkg
+./tools/build/payload.sh                                              # builds build/BTAudio4-3.1.2.bin and .elf
+./tools/build/pkg.sh                                                  # builds build/BTAudio4-3.1.2.pkg
 ```
 
 ## Credits & Licenses
