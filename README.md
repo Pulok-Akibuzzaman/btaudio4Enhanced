@@ -13,9 +13,9 @@ Requirements: jailbroken PS4, **GoldHEN** with **FTP (port 2121)** and **BinLoad
 
 ### Option A: Home-screen app (PKG)
 
-`BTAudio4-3.1.0.pkg` installs **BTAudio4** (`BTAD00001`) and bundles the payload.
+`BTAudio4-3.1.1.pkg` installs **BTAudio4** (`BTAD00001`) and bundles the payload.
 
-1. Copy `BTAudio4-3.1.0.pkg` to `/data/pkg/BTAudio4-3.1.0.pkg` via FTP (or install from USB).
+1. Copy `BTAudio4-3.1.1.pkg` to `/data/pkg/BTAudio4-3.1.1.pkg` via FTP (or install from USB).
 2. On the PS4, open **GoldHEN → Debug Settings → Package Installer** and install the PKG. If asked whether you want to continue installing, select **Yes**.
 3. Ensure **BinLoader (port 9090)** is enabled, then launch **Bluetooth Audio** from the home screen.
 
@@ -28,13 +28,13 @@ The payload checks GitHub for release metadata at startup and every minute, and 
 Send the flat payload directly from your PC (do not open a bare connection to port 9090, as BinLoader only accepts one payload per jailbreak):
 
 ```powershell
-python tools/deploy/payload.py build/BTAudio4-3.1.0.bin --host <PS4_IP> --connect
+python tools/deploy/payload.py build/BTAudio4-3.1.1.bin --host <PS4_IP> --connect
 ```
 
 Optional GoldHEN AutoRun install:
 
 ```powershell
-python tools/deploy/autorun.py --host <PS4_IP> --payload build/BTAudio4-3.1.0.bin
+python tools/deploy/autorun.py --host <PS4_IP> --payload build/BTAudio4-3.1.1.bin
 python tools/deploy/autorun.py --host <PS4_IP> --disable-autorun   # undo
 ```
 
@@ -48,6 +48,28 @@ Put your audio device in pairing mode, then pair and connect using either:
 - If a device connects with no sound, try reconnecting or toggling **Joint Stereo** off per device in the web UI.
 - If a pair won't appear in scans, remove it in **Settings → Devices → Bluetooth Devices** first, then put it back in pairing mode.
 - Runtime state and logs live in `/data/bta_audio/` (check `/data/bta_audio/app.log` if the service fails to start).
+
+## Fix: Bluetooth audio stopping after a few seconds (v3.1.1)
+
+**Symptom.** Audio plays for a few seconds after connecting a Bluetooth speaker/headphones, then goes silent even though the device stays connected and the app still shows streaming with no error.
+
+**Root cause.** When the default **Mute TV while connected** preference is active, the payload waits 2 seconds (`PRIME_US`) for the PS4 audio mix to start filling `/shm_acap.full`, then sends the HDMI mute ioctl (`0xc0048d05`) to `/dev/hdmi`. On affected consoles/firmwares that hardware mute also stops the system audio mix feeding `/shm_acap.full`. The Bluetooth link remains up and the sender waits for capture data, but the capture ring stops advancing, so no further A2DP packets are sent. Nothing in the old stream-health path treated a muted, stalled capture ring as a fault, so playback never recovered.
+
+**Fix.**
+- After HDMI is muted, the worker watches the `/shm_acap.full` write position. If it stays frozen for 250 ms while streaming, the worker immediately unmutes HDMI, keeps the capture ring alive, logs `WARN hdmi_mute_blocks_capture`, and tells the user that TV sound stays on because muting stops Bluetooth audio.
+- A 1-second verification checks that capture actually advances after unmuting. Only when that is confirmed is the preference persisted to `/data/bta_audio/mute_blocks_capture`; later connections on that console skip the unsafe mute automatically. If capture was merely idle, the workaround is not persisted.
+- TV mute still works normally on consoles where HDMI mute does not stop capture. The web status now reports `hdmi_mute_blocked` and the web/app UI shows the real effective TV-mute state.
+- Added stream diagnostics without hot-path spam: `hdmi_mute`, `hdmi_mute_ok`, `WARN hdmi_mute_blocks_capture`, `hdmi_mute_block_confirmed`/`unconfirmed`, and `audio_recovered` log entries plus `mute_blocked` in start/status output. No new dependencies, relink loops, or artificial delays were added; existing buffer, sender-thread, relink, and firmware paths are unchanged.
+
+**Verification performed.** Fresh payload `.bin`/`.elf` and PKG were built from the modified source with the project scripts (`payload.ps1`, `pkg.ps1`) and the PKG passed `PkgTool.Core.exe pkg_validate` (Title ID `BTAD00001`, content ID `IV0000-BTAD00001_00-BTAUDIO000000001`, title `BTAudio4` unchanged). The web UI inline script passed a Node syntax check. No PS4 hardware was available.
+
+| File | Size (bytes) | SHA-256 |
+|---|---:|---|
+| `build/BTAudio4-3.1.1.bin` | 246,433 | `7DEF3125BB11931455C9772474290823C92DA185D50A4A0A0AB92130452DB5F2` |
+| `build/BTAudio4-3.1.1.elf` | 263,944 | `F35F3ECEC8B463018FE2BB23410AACD8C3E83A7C027A9268743EA29F84594974` |
+| `build/BTAudio4-3.1.1.pkg` | 6,619,136 | `3B64406ED252A5FDF51BDE62B95A6D1E2CB21E0FDF0590C5687726DD6FB588BC` |
+
+**Limitations.** Real-console playback with a GTS-1468 Bluetooth speaker could not be exercised in this build environment (no PS4 hardware available). The fix targets the HDMI-mute capture stall described above; if a specific firmware instead keeps the capture ring advancing while delivering only silence after mute, that case is not auto-detected and users can enable **Keep TV sound on** to avoid it. The per-console workaround is persisted in `/data/bta_audio/mute_blocks_capture`; delete that file over FTP after a firmware change if you want the payload to probe TV mute again. Verify on hardware with a 30+ second playback session and TV mute toggled on/off before treating the issue as closed.
 
 ## Reporting issues
 
@@ -112,9 +134,9 @@ To help diagnose Bluetooth, kernel-offset, and audio-stuttering issues across di
 
 | Path | Description |
 |---|---|
-| `build/BTAudio4-3.1.0.pkg` | Built home-screen PKG (bundles `BTA-Audio.elf`) |
-| `build/BTAudio4-3.1.0.elf` | Built PIE ELF payload (GoldHEN PayLoader / `elfldr`) |
-| `build/BTAudio4-3.1.0.bin` | Built flat payload (raw binary loaders) |
+| `build/BTAudio4-3.1.1.pkg` | Built home-screen PKG (bundles `BTA-Audio.elf`) |
+| `build/BTAudio4-3.1.1.elf` | Built PIE ELF payload (GoldHEN PayLoader / `elfldr`) |
+| `build/BTAudio4-3.1.1.bin` | Built flat payload (raw binary loaders) |
 | `src/app/` | OpenOrbis home-screen app source and PC UI harness |
 | `src/assets/` | Asset generator (`generate.py`) and font/SVG sources (`art/`) |
 | `src/common/` | Shared C headers (protocol, version, UID, announcements) |
@@ -130,15 +152,15 @@ Requires Python 3.10 or newer (`pillow` and `resvg-py==0.5.0`), LLVM (`clang` / 
 ```powershell
 # Windows
 python -m pip install pillow resvg-py==0.5.0
-powershell -ExecutionPolicy Bypass -File tools/build/payload.ps1      # builds build/BTAudio4-3.1.0.bin and .elf
-powershell -ExecutionPolicy Bypass -File tools/build/pkg.ps1          # builds build/BTAudio4-3.1.0.pkg
+powershell -ExecutionPolicy Bypass -File tools/build/payload.ps1      # builds build/BTAudio4-3.1.1.bin and .elf
+powershell -ExecutionPolicy Bypass -File tools/build/pkg.ps1          # builds build/BTAudio4-3.1.1.pkg
 ```
 
 ```bash
 # Linux
 python3 -m pip install pillow resvg-py==0.5.0
-./tools/build/payload.sh                                              # builds build/BTAudio4-3.1.0.bin and .elf
-./tools/build/pkg.sh                                                  # builds build/BTAudio4-3.1.0.pkg
+./tools/build/payload.sh                                              # builds build/BTAudio4-3.1.1.bin and .elf
+./tools/build/pkg.sh                                                  # builds build/BTAudio4-3.1.1.pkg
 ```
 
 ## Credits & Licenses

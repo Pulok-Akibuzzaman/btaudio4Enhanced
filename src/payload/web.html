@@ -214,7 +214,7 @@ function refresh(){if(exited||busy||pinLocked)return;request('GET','/api/status'
  $('notice').textContent=l===3?'Connection lost. TV sound is back on; reconnecting automatically.':'';
  $('state').textContent=linkText(s,l);$('state').className='pill '+LCLS[l];
  $('message').textContent=s.message;
- $('tv').textContent=s.streaming?(s.hdmi_muted?'Muted · Bluetooth only':'On · TV and Bluetooth'):(s.tv_enabled?'On · also plays over Bluetooth':'On · will mute when device connects');
+ $('tv').textContent=s.streaming?(s.hdmi_muted?'Muted · Bluetooth only':(s.hdmi_mute_blocked?'On · TV mute unavailable (keeps capture alive)':'On · TV and Bluetooth')):(s.tv_enabled?'On · also plays over Bluetooth':'On · will mute when device connects');
  $('joint').textContent=s.joint?'On for this device':'Off for this device';$('joint-toggle').textContent=s.joint?'Turn off':'Turn on';$('joint-toggle').setAttribute('aria-pressed',s.joint?'true':'false');
  $('toggle').textContent=s.tv_enabled?'Mute TV while connected':'Keep TV sound on';$('toggle').setAttribute('aria-pressed',s.tv_enabled?'true':'false');
  var pr=(typeof s.preset==='number'&&s.preset>=0&&s.preset<3)?s.preset:1;

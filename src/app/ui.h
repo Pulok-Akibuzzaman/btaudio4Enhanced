@@ -1133,7 +1133,7 @@ static void draw_playback(int l,const struct bt_device*target,int pinmode,uint64
  fill(117,460,553,1,BORDER);
  icon_c(I_DISPLAY,128,493,MUTED,255);
  text(F_BODY,151,499,"TV sound",TEXT);
- text(F_SMALL,232,499,l==UI_OFFLINE?"Unavailable":state.tv?"On":"Muted",MUTED);
+ text(F_SMALL,232,499,l==UI_OFFLINE?"Unavailable":state.streaming?(state.muted?"Muted":"On"):(state.tv?"On":"Muted"),MUTED);
  struct slot_desc tv=make_btn_desc(l!=UI_OFFLINE,670,472,state.tv?"Mute":"Unmute",I_BSQUARE,NULL,0,UI_BTN_SQUARE);
  draw_slot(&g_anim.tv_btn,&tv,allow_hold);
 }
@@ -1381,7 +1381,7 @@ static void draw_settings_general(int l){
  fill(680,222,486,1,BORDER);
 
  draw_settings_row(SET_PRESET,676,234,494,50,"Audio mode",is_online?preset_names[pre]:"Unavailable",TEXT,is_online,!is_online);
- draw_settings_row(SET_TV,676,292,494,50,"TV sound",is_online?(state.tv?"On":"Muted"):"Unavailable",state.tv?COL_OK:MUTED,is_online,!is_online);
+ draw_settings_row(SET_TV,676,292,494,50,"TV sound",is_online?(state.streaming?(state.muted?"Muted":"On"):(state.tv?"On":"Muted")):"Unavailable",(state.streaming?!state.muted:state.tv)?COL_OK:MUTED,is_online,!is_online);
  {
   const char*jv="Unavailable";uint32_t jc=MUTED;int jdim=1;
   if(is_online&&state.selected){
