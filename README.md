@@ -1,11 +1,20 @@
-> [!IMPORTANT]
-> `alexutzusoft` will be less active on this project for the time being — bugs will still be fixed every few weeks. Support for newer firmware versions will be added once the dev has access to a jailbreak on the latest firmware.
-
-# PS4 Bluetooth Audio (**any** firmware)
+# BTAudio4 Enhanced — PS4 Bluetooth Audio (**any** firmware)
 
 Homebrew for a **jailbroken PS4** running GoldHEN. Sends game audio from the console's built-in Bluetooth radio straight to Bluetooth Classic audio devices (headphones, earbuds, speakers, soundbars)—no dongle or PC in the audio path. Output only (no microphone).
 
-> **Stable for daily use** (bugs and rough edges may still exist). Discovers kernel symbols and patch offsets dynamically at runtime instead of using hardcoded firmware tables (verifies unique kernel instruction signatures before patching and aborts cleanly on mismatches). Patches live in RAM only and disappear on reboot. **Tested on firmware v14.02, v14.00, v13.52, v12.50, v12.00, v11.00, and v9.00.** Tested on the developer's (`alexutzusoft`) console (PS4 Pro, firmware 14.02) and verified working in GTA V and NFS Rivals on JBL Tune 770NC.
+> **Stable for daily use** (bugs and rough edges may still exist). Discovers kernel symbols and patch offsets dynamically at runtime instead of using hardcoded firmware tables (verifies unique kernel instruction signatures before patching and aborts cleanly on mismatches). Patches live in RAM only and disappear on reboot. **Tested on firmware v14.02, v14.00, v13.52, v12.50, v12.00, v11.00, and v9.00.** Tested on PS4 Pro (firmware 14.02) and verified working in GTA V and NFS Rivals on JBL Tune 770NC.
+
+## Download
+
+Get the latest release from [GitHub Releases](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/latest).
+
+Current release: [**v3.1.1**](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.1)
+
+- [BTAudio4-3.1.1.pkg](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.pkg) — home-screen app package (recommended)
+- [BTAudio4-3.1.1.bin](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.bin) — flat payload for BinLoader
+- [BTAudio4-3.1.1.elf](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/download/v3.1.1/BTAudio4-3.1.1.elf) — PIE ELF payload for GoldHEN PayLoader / `elfldr`
+
+This release includes the **Bluetooth audio stopping after a few seconds** fix described below. See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 ## Install
 
@@ -15,7 +24,7 @@ Requirements: jailbroken PS4, **GoldHEN** with **FTP (port 2121)** and **BinLoad
 
 `BTAudio4-3.1.1.pkg` installs **BTAudio4** (`BTAD00001`) and bundles the payload.
 
-1. Copy `BTAudio4-3.1.1.pkg` to `/data/pkg/BTAudio4-3.1.1.pkg` via FTP (or install from USB).
+1. Download `BTAudio4-3.1.1.pkg` from the [v3.1.1 release](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/releases/tag/v3.1.1) and copy it to `/data/pkg/BTAudio4-3.1.1.pkg` via FTP (or install from USB).
 2. On the PS4, open **GoldHEN → Debug Settings → Package Installer** and install the PKG. If asked whether you want to continue installing, select **Yes**.
 3. Ensure **BinLoader (port 9090)** is enabled, then launch **Bluetooth Audio** from the home screen.
 
@@ -73,7 +82,7 @@ Put your audio device in pairing mode, then pair and connect using either:
 
 ## Reporting issues
 
-If you run into a problem, open a ticket on [GitHub Issues](https://github.com/alexutzusoft/btaudio4/issues). Simply describe your issue and include your user ID (**UID**) from the top right of BTAudio4 so the developer (`alexutzusoft`) can fix it.
+If you run into a problem, open a ticket on [GitHub Issues](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced/issues). Describe your issue, include your PS4 model/firmware, the Bluetooth device name/model (for example GTS-1468), and your user ID (**UID**) from the top right of BTAudio4. Attach `/data/bta_audio/app.log` and `/data/bta_audio/worker.log` if you can reach them over FTP.
 
 ## Test update responses from a PC
 
@@ -134,9 +143,9 @@ To help diagnose Bluetooth, kernel-offset, and audio-stuttering issues across di
 
 | Path | Description |
 |---|---|
-| `build/BTAudio4-3.1.1.pkg` | Built home-screen PKG (bundles `BTA-Audio.elf`) |
-| `build/BTAudio4-3.1.1.elf` | Built PIE ELF payload (GoldHEN PayLoader / `elfldr`) |
-| `build/BTAudio4-3.1.1.bin` | Built flat payload (raw binary loaders) |
+| `BTAudio4-3.1.1.pkg` | Release home-screen PKG (bundles `BTA-Audio.elf`); built locally to `build/` |
+| `BTAudio4-3.1.1.elf` | Release PIE ELF payload (GoldHEN PayLoader / `elfldr`); built locally to `build/` |
+| `BTAudio4-3.1.1.bin` | Release flat payload (raw binary loaders); built locally to `build/` |
 | `src/app/` | OpenOrbis home-screen app source and PC UI harness |
 | `src/assets/` | Asset generator (`generate.py`) and font/SVG sources (`art/`) |
 | `src/common/` | Shared C headers (protocol, version, UID, announcements) |
@@ -165,7 +174,8 @@ python3 -m pip install pillow resvg-py==0.5.0
 
 ## Credits & Licenses
 
-- Built independently on the foundation of [XB-01/ps4-bt-audio](https://github.com/XB-01/ps4-bt-audio) by [XB-01](https://github.com/XB-01) (not a fork).
+- Maintained in [Pulok-Akibuzzaman/btaudio4Enhanced](https://github.com/Pulok-Akibuzzaman/btaudio4Enhanced).
+- Built independently on the foundation of [XB-01/ps4-bt-audio](https://github.com/XB-01/ps4-bt-audio) by [XB-01](https://github.com/XB-01), with BTAudio4 enhancements by the original BTAudio4 authors and contributors.
 - u/YoxScorpion for testing with QCY H3 headphones and reporting audio latency and DVD TV mute issues.
 - u/Party-Chance-4125 for testing multiple Bluetooth audio devices and reporting audio dropouts in games.
 - Font assets: Inter (`src/assets/art/Inter-OFL.txt`).
