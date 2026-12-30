@@ -10,6 +10,12 @@ Only the **most fragile** checks. Add newer versions at the top (like [CHANGELOG
 
 ---
 
+## [v3.1.1]
+
+- [ ] **Playback survives TV mute** — connect a Bluetooth speaker, confirm audio continues past 30 seconds with TV sound muted, and toggle TV sound on/off without the capture ring stalling
+- [ ] **Mute-block fallback** — on a console where HDMI mute stops capture, confirm the log shows `hdmi_mute_blocks_capture` / `hdmi_mute_block_confirmed`, TV sound comes back automatically, and later connections skip the unsafe mute
+- [ ] **Reliability** — 5/30 minute playback, disconnect/reconnect, and reboot with the saved `TV sound` preference still behave normally
+
 ## [v3.0.0]
 
 - [X] **Launch & `L2` reload** — payload starts cleanly, unloads, and restarts with no hang

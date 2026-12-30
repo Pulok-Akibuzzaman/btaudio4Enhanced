@@ -13,9 +13,12 @@ int bta_apply_patch(void);
 #define WORKER_LOG_MAX 524288U
 
 /* Keep HDMI unmuted for this long after streaming starts so the system audio
- * mix that feeds /shm_acap.full actually activates, THEN apply the user's
- * mute preference. Starting muted leaves the capture ring empty (silence). */
+ * mix that feeds /shm_acap.full actually activates. A hardware HDMI mute can
+ * also stop or silence that capture on some consoles/firmwares, so a mute is
+ * only kept if capture keeps advancing and producing audio while muted. */
 #define PRIME_US 2000000
+#define MUTE_PROBE_US 250000ULL
+#define MUTE_BLOCK_MARKER "/data/bta_audio/mute_blocks_capture"
 /* One cycle of a sine at ~8000/32767 (~24%) full scale for the safe test tone. */
 static const short SINE32[32]={0,1561,3061,4445,5657,6652,7391,7846,8000,7846,7391,6652,5657,4445,3061,1561,0,-1561,-3061,-4445,-5657,-6652,-7391,-7846,-8000,-7846,-7391,-6652,-5657,-4445,-3061,-1561};
 
@@ -59,7 +62,8 @@ struct audio_stream{
 struct app{
  int(*sleep)(unsigned);u64(*clock)(void);int(*shm)(const char*,int,int);
  void*(*map)(void*,u64,int,int,int,u64);int(*unmap)(void*,u64);
- long listener,bt,hdmi,shmfd;u8*ring;int wanted,streaming,tv,muted,quit,phase;
+ long listener,bt,hdmi,shmfd;u8*ring;int wanted,streaming,tv,muted,quit,phase,mute_blocked;
+ u64 mute_probe_at,mute_stall_since,mute_verify_at;u32 mute_check_wp,mute_verify_wp;int mute_verify,mute_marked;
  long patch_rc,packet_rc,connect_rc,last_rc,other_rc,hdmi_rc,btstate,list_rc,prev_btstate;
  u64 next_try,deadline,scan_at,heartbeat,poll_at,net_at,packets,errors,resyncs,btstate_at;
  int net_poll_failed;
@@ -388,6 +392,36 @@ static void mute(struct app*a,int on){
  long result[4]={a->hdmi,a->hdmi_rc,on,v};put("/data/bt_hdmi_mute_status.bin",result,sizeof(result));
  if(wlog_begin(a,a->clock(),a->hdmi_rc?"WARN mute":"mute")){wlog_raw(a,"on=");wlog_dec(a,on);wlog_raw(a," hdmi_rc=");wlog_dec(a,a->hdmi_rc);wlog_end(a,a->hdmi_rc!=0);}
 }
+static u32 ring_writepos(struct app*a){return a->ring?(u32)(*(const volatile u64*)(a->ring+8)>>32):0;}
+/* The PS4's hardware HDMI mute can also stop (or zero) the system audio mix that
+ * feeds /shm_acap.full. Once that happens the Bluetooth link stays connected but
+ * the sender has no capture audio to send, so playback goes silent for good.
+ * Undo the mute, remember it on this console, and keep capture alive. */
+static void mute_block_capture(struct app*a,u64 now,const char*reason){
+ int was_muted=a->muted;
+ a->mute_blocked=1;a->mute_verify=0;
+ a->mute_probe_at=0;a->mute_stall_since=0;
+ if(a->muted)mute(a,0);
+ /* Only remember this console's behaviour once unmuting actually restores
+  * capture; an idle system can legitimately stop feeding the ring too. */
+ if(!a->mute_marked&&a->ring){a->mute_verify=1;a->mute_verify_wp=ring_writepos(a);a->mute_verify_at=now+1000000;}
+ if(wlog_begin(a,now,"WARN hdmi_mute_blocks_capture")){
+  wlog_raw(a,"reason=");wlog_str(a,reason);wlog_raw(a," wp=");wlog_hex(a,ring_writepos(a));
+  wlog_raw(a," packets=");wlog_dec(a,(long)a->packets);wlog_raw(a," muted_before=");wlog_dec(a,was_muted);
+  wlog_raw(a," muted_now=");wlog_dec(a,a->muted);wlog_raw(a," action=unmute_keep_capture");wlog_end(a,1);
+ }
+ message(a,"TV sound stays on: muting it stops Bluetooth audio.");
+}
+static void begin_mute(struct app*a,u64 now){
+ if(a->mute_blocked){if(a->muted)mute(a,0);return;}
+ mute(a,1);
+ if(a->muted){
+  a->mute_probe_at=now+MUTE_PROBE_US;
+  a->mute_stall_since=now;
+  a->mute_check_wp=ring_writepos(a);
+  if(wlog_begin(a,now,"hdmi_mute")){wlog_raw(a,"wp=");wlog_hex(a,a->mute_check_wp);wlog_raw(a," probe_ms=");wlog_dec(a,(long)(MUTE_PROBE_US/1000));wlog_end(a,0);}
+ }
+}
 static void wlog_phase(struct app*a,u64 now){
  if(a->phase==a->prev_phase)return;
  if(wlog_begin(a,now,"phase_chg")){
@@ -412,6 +446,7 @@ static void stop_audio(struct app*a){
  if(a->phase==4&&a->bt>=0){sc3(54,a->bt,0x20046205,0);a->scanning=0;}
  long sil_rc=0;
  if(a->streaming){short silence[384];memset(silence,0,sizeof(silence));struct audio_req q={a->target.address,silence,sizeof(silence),0,0};sil_rc=sc3(54,a->bt,0x80206216,(long)&q);}
+ a->mute_probe_at=0;a->mute_stall_since=0;a->mute_check_wp=0;a->mute_verify=0;
  a->streaming=0;a->phase=0;a->level=0;a->meter=0;a->meter_l=0;a->meter_r=0;a->meter_peak=0;a->meter_peak_l=0;a->meter_peak_r=0;a->pin_pending=0;a->test_until=0;a->volume_synced=0;a->avrcp_pending=0;a->avrcp_retries=0;a->audio.volume_synced=0;a->kern_pending=0;a->asrc_ppm=0;mute(a,0);
  if(a->ring){a->unmap(a->ring,0x10000);a->ring=0;}closefd(a->shmfd);a->shmfd=-1;
  if(was_streaming&&wlog_begin(a,a->clock(),"audio_stop")){
@@ -942,6 +977,7 @@ static void start_audio(struct app*a){
  }
  unsigned init_avail=writepos>=readpos?writepos-readpos:0xfff0-readpos+writepos;
  a->streaming=1;a->phase=3;a->refused_since=0;a->errors=0;a->stream_at=a->clock();a->test_until=0;
+ a->mute_probe_at=0;a->mute_stall_since=0;a->mute_check_wp=writepos;a->mute_verify=0;
  a->shm_silence_sec=0;a->full_diag_on_bad=0;
  if(!a->sec_start)a->sec_start=a->stream_at;
  a->meter_at=a->stream_at;
@@ -969,10 +1005,11 @@ static void start_audio(struct app*a){
   wlog_raw(a," wp=");wlog_dec(a,(long)writepos);wlog_raw(a," rp=");wlog_dec(a,(long)readpos);
   wlog_raw(a," avail=");wlog_dec(a,(long)init_avail);
   wlog_raw(a," peers=");wlog_dec(a,(long)peers);wlog_raw(a," hid=");wlog_dec(a,(long)hid);
+  wlog_raw(a," mute_blocked=");wlog_dec(a,a->mute_blocked);
   wlog_raw(a," shdr=");wlog_bytes(a,shdr,sizeof(shdr));
   wlog_end(a,1);
  }
- say(a,"Connected to ",a->tv?". TV sound is on.":". TV sound is muted.");
+ say(a,"Connected to ",(a->tv||a->mute_blocked)?". TV sound is on.":". TV sound is muted.");
  avrcp_query_volume(a);
  __atomic_store_n(&a->diag.streaming,1,__ATOMIC_RELAXED);
  __atomic_store_n(&a->update.streaming,1,__ATOMIC_RELAXED);
@@ -999,8 +1036,13 @@ static void start_audio(struct app*a){
  wake_audio(a);
  unlock_state(a);
  wlog_bt_full(a,a->stream_at,"audio_start",a->target.address,1);
+ if(was_dropped&&wlog_begin(a,a->stream_at,"audio_recovered")){
+  wlog_raw(a,"packets=");wlog_dec(a,(long)a->packets);wlog_raw(a," errors=");wlog_dec(a,(long)a->errors);
+  wlog_raw(a," resyncs=");wlog_dec(a,(long)a->resyncs);wlog_raw(a," relinks=");wlog_dec(a,(long)a->relinks_total);
+  wlog_raw(a," mute_blocked=");wlog_dec(a,a->mute_blocked);wlog_end(a,1);
+ }
  if(was_dropped){if(told&&may_announce(a,2))notify("Bluetooth audio reconnected.");}
- else if(fresh&&may_announce(a,0)){char m[200];compose(m,sizeof(m),"Bluetooth audio connected: ",target_name(a),a->tv?". TV sound stays on.":". TV sound muted.");notify(m);}
+ else if(fresh&&may_announce(a,0)){char m[200];compose(m,sizeof(m),"Bluetooth audio connected: ",target_name(a),(a->tv||a->mute_blocked)?". TV sound stays on.":". TV sound muted.");notify(m);}
 }
 static void bluetooth_tick(struct app*a,u64 now){
  /* While audio is streaming, do NOT walk the driver cache: refresh_devices()
@@ -1641,6 +1683,42 @@ static void collect_audio(struct app*a,u64 now,int beat){
   a->cur=psec;
   roll_second(a,now);
  }
+ /* Watch the capture ring while HDMI is muted: a frozen writepos means the
+  * system mute stopped the audio mix, so undo it before playback dies. */
+ if(a->streaming&&a->ring&&now>=a->test_until){
+  if(a->muted&&a->muted==1){
+   u32 wp=ring_writepos(a);
+   if(wp!=a->mute_check_wp){
+    a->mute_check_wp=wp;a->mute_stall_since=now;
+    if(a->mute_probe_at&&now>=a->mute_probe_at){
+     a->mute_probe_at=0;
+     if(wlog_begin(a,now,"hdmi_mute_ok")){wlog_raw(a,"wp=");wlog_hex(a,wp);wlog_raw(a," packets=");wlog_dec(a,(long)a->packets);wlog_end(a,0);}
+    }
+   }else{
+    if(!a->mute_stall_since)a->mute_stall_since=now;
+    if(now-a->mute_stall_since>=MUTE_PROBE_US)mute_block_capture(a,now,"capture_frozen_while_muted");
+   }
+  }else{
+   a->mute_stall_since=0;a->mute_probe_at=0;a->mute_check_wp=ring_writepos(a);
+  }
+ }
+ /* Confirm that unmuting actually resumed the capture feed before making the
+  * "TV mute stops capture" workaround permanent for this console. */
+ if(a->mute_verify){
+  if(!a->streaming||!a->ring||now>=a->mute_verify_at){
+   u32 wp=a->ring?ring_writepos(a):0;
+   a->mute_verify=0;
+   if(a->streaming&&a->ring){
+    int resumed=wp!=a->mute_verify_wp;
+    if(resumed&&!a->mute_marked){a->mute_marked=1;put(MUTE_BLOCK_MARKER,"1\n",2);}
+    if(wlog_begin(a,now,resumed?"hdmi_mute_block_confirmed":"WARN hdmi_mute_block_unconfirmed")){
+     wlog_raw(a,"wp_before=");wlog_hex(a,a->mute_verify_wp);wlog_raw(a," wp_after=");wlog_hex(a,wp);
+     wlog_raw(a," elapsed_ms=");wlog_dec(a,(long)((now-(a->mute_verify_at-1000000))/1000));
+     wlog_raw(a," persisted=");wlog_dec(a,a->mute_marked);wlog_end(a,!resumed);
+    }
+   }
+  }
+ }
  tune_bitpool(a,now);
  if(!a->shm_stall_warned&&now>=a->shm_stall_at&&a->ring){
   u32 cur_wp=(u32)(*(const volatile u64*)(a->ring+8)>>32);
@@ -1685,9 +1763,12 @@ static void collect_audio(struct app*a,u64 now,int beat){
  }else if(fault==AUDIO_RELINK)relink(a);
  else if(fault==AUDIO_LINK_LOST)link_lost(a);
  else if(a->ok_at!=previous_ok){
-  /* Use a successful submission at or after the priming deadline to mute. */
+  /* Use a successful submission at or after the priming deadline to mute,
+   * but never keep a mute that stops /shm_acap.full. */
   int want=!a->tv&&a->ok_at-a->stream_at>=PRIME_US;
-  if(a->muted!=want)mute(a,want);
+  if(!want){if(a->muted)mute(a,0);}
+  else if(a->mute_blocked){if(a->muted)mute(a,0);}
+  else if(!a->muted)begin_mute(a,now);
  }
 }
 /* Bounded JSON writer. Values are numbers and fixed internal strings only. */
@@ -1754,7 +1835,7 @@ static int quiet_for_ms(struct app*a,u64 now){if(!a->streaming||now<a->ok_at)ret
 static unsigned status(struct app*a,char*out,unsigned cap){
  u64 now=a->clock();
  struct writer w={out,0,cap};append(&w,"{\"version\":\"" BTA_VERSION "\",\"message\":");quoted(&w,a->message);field(&w,"sender",a->sender_alive);field(&w,"sender_prio",__atomic_load_n(&a->sender_prio,__ATOMIC_RELAXED));field(&w,"thread_rc",a->thread_rc);field(&w,"prio_rc",a->prio_rc);field(&w,"aff_rc",a->aff_rc);field(&w,"pi_rc",a->pi_rc);
- field(&w,"volume",a->volume);field(&w,"volume_synced",a->volume_synced);field(&w,"wanted",a->wanted);field(&w,"streaming",a->streaming);field(&w,"tv_enabled",a->tv);field(&w,"joint",a->joint);field(&w,"preset",a->preset);field(&w,"send_type",a->joint?4:3);field(&w,"relinks",a->relinks_total);field(&w,"refused_ms",a->refused_since?(long)((now-a->refused_since)/1000):0);field(&w,"hdmi_muted",a->muted==1);field(&w,"scanning",a->scanning);field(&w,"pin_pending",a->pin_pending);field(&w,"test",now<a->test_until);field(&w,"link",link_state(a));field(&w,"attempts",a->attempts);field(&w,"retry_ms",retry_in_ms(a,now));field(&w,"meter",a->meter);field(&w,"quiet_ms",quiet_for_ms(a,now));field(&w,"level",a->level);field(&w,"packets",a->packets);field(&w,"errors",a->errors);field(&w,"resyncs",a->resyncs);field(&w,"patch_rc",a->patch_rc);field(&w,"packet_rc",a->packet_rc);field(&w,"connect_rc",a->connect_rc);field(&w,"audio_rc",a->last_rc);field(&w,"hdmi_rc",a->hdmi_rc);field(&w,"bt_state",a->btstate);field(&w,"no_widen",a->no_widen);field(&w,"bitpool",a->bp_cur);field(&w,"kdrops",a->bp_last_drops);field(&w,"ring_drops",a->kern_ring_drops);field(&w,"kern_q",a->kern_pending);field(&w,"asrc_ppm",a->asrc_ppm);field(&w,"neg_rate",a->kern_neg_rate);field(&w,"uptime_us",a->clock());field(&w,"list_rc",a->list_rc);
+ field(&w,"volume",a->volume);field(&w,"volume_synced",a->volume_synced);field(&w,"wanted",a->wanted);field(&w,"streaming",a->streaming);field(&w,"tv_enabled",a->tv);field(&w,"joint",a->joint);field(&w,"preset",a->preset);field(&w,"send_type",a->joint?4:3);field(&w,"relinks",a->relinks_total);field(&w,"refused_ms",a->refused_since?(long)((now-a->refused_since)/1000):0);field(&w,"hdmi_muted",a->muted==1);field(&w,"hdmi_mute_blocked",a->mute_blocked);field(&w,"scanning",a->scanning);field(&w,"pin_pending",a->pin_pending);field(&w,"test",now<a->test_until);field(&w,"link",link_state(a));field(&w,"attempts",a->attempts);field(&w,"retry_ms",retry_in_ms(a,now));field(&w,"meter",a->meter);field(&w,"quiet_ms",quiet_for_ms(a,now));field(&w,"level",a->level);field(&w,"packets",a->packets);field(&w,"errors",a->errors);field(&w,"resyncs",a->resyncs);field(&w,"patch_rc",a->patch_rc);field(&w,"packet_rc",a->packet_rc);field(&w,"connect_rc",a->connect_rc);field(&w,"audio_rc",a->last_rc);field(&w,"hdmi_rc",a->hdmi_rc);field(&w,"bt_state",a->btstate);field(&w,"no_widen",a->no_widen);field(&w,"bitpool",a->bp_cur);field(&w,"kdrops",a->bp_last_drops);field(&w,"ring_drops",a->kern_ring_drops);field(&w,"kern_q",a->kern_pending);field(&w,"asrc_ppm",a->asrc_ppm);field(&w,"neg_rate",a->kern_neg_rate);field(&w,"uptime_us",a->clock());field(&w,"list_rc",a->list_rc);
  field(&w,"diag_sent",(long)__atomic_load_n(&a->diag.sent_bytes,__ATOMIC_RELAXED));
  field(&w,"diag_chunks",(long)__atomic_load_n(&a->diag.sent_chunks,__ATOMIC_RELAXED));
  field(&w,"diag_failed",(long)__atomic_load_n(&a->diag.failed_sends,__ATOMIC_RELAXED));
@@ -2582,7 +2663,7 @@ static void dispatch(struct app*a,struct client*c,unsigned body_len){
   if(wlog_begin(a,a->clock(),"cmd_joint")){wlog_raw(a,"joint=0");wlog_end(a,1);}
  }
  else if(starts(c->input,"POST /api/tv-on HTTP/1.")){if(put(TV_ON,"on\n",3)){wlog_http_rej(a,"tv_save",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=1;mute(a,0);if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=1");wlog_end(a,0);}}
- else if(starts(c->input,"POST /api/tv-off HTTP/1.")){if(exists(TV_ON)&&sc3(10,(long)TV_ON,0,0)<0){wlog_http_rej(a,"tv_del",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=0;if(a->streaming)mute(a,1);if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=0");wlog_end(a,0);}}
+ else if(starts(c->input,"POST /api/tv-off HTTP/1.")){if(exists(TV_ON)&&sc3(10,(long)TV_ON,0,0)<0){wlog_http_rej(a,"tv_del",c->input);response(c,"500 Internal Server Error","text/plain","Cannot save preference.",23);return;}a->tv=0;if(a->streaming){begin_mute(a,a->clock());if(a->mute_blocked)message(a,"TV sound stays on: muting it stops Bluetooth audio.");}if(wlog_begin(a,a->clock(),"cmd_tv")){wlog_raw(a,"tv=0");wlog_end(a,0);}}
  else if(starts(c->input,"POST /api/quit HTTP/1.")){if(wlog_begin(a,a->clock(),"cmd_quit")){wlog_raw(a,"ok");wlog_end(a,1);}a->wanted=0;stop_audio(a);a->quit=1;a->dropped=a->failed=a->announced=a->session=0;a->attempts=0;message(a,"Bluetooth Audio stopped. TV sound restored.");}
  else{wlog_http_rej(a,"404",c->input);response(c,"404 Not Found","text/plain","Not found",9);return;}
  sync_audio_controls(a);
@@ -2751,7 +2832,7 @@ void*bta_worker(void*arg){
  if(resolve("sceKernelUsleep",&a.sleep)||resolve("sceKernelGetProcessTime",&a.clock)||resolve("shm_open",&a.shm)||resolve("mmap",&a.map)||resolve("munmap",&a.unmap)||!a.sleep||!a.clock||!a.shm||!a.map||!a.unmap){closefd(a.listener);return 0;}
  sc3(136,(long)"/data/bta_audio",0777,0);sc3(15,(long)"/data/bta_audio",0777,0);sc3(10,(long)BTA_STOP,0,0);
  if(exists(WORKER_LOG))sc3(128,(long)WORKER_LOG,(long)WORKER_LOG_PREV,0);
- load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);load_profiles(&a);if(a.target.address)apply_profile_for_target(&a);load_security(&a);load_silence(&a);load_hotkey(&a);a.diag_opt_out=exists(DIAG_OPT_OUT_PATH)?1:0;a.tv=exists(TV_ON);a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
+ load_target(&a);load_joint(&a);load_volume(&a);load_preset(&a);load_profiles(&a);if(a.target.address)apply_profile_for_target(&a);load_security(&a);load_silence(&a);load_hotkey(&a);a.diag_opt_out=exists(DIAG_OPT_OUT_PATH)?1:0;a.tv=exists(TV_ON);a.mute_blocked=exists(MUTE_BLOCK_MARKER)?1:0;a.mute_marked=a.mute_blocked;a.no_widen=exists(NO_WIDEN);a.hdmi=sc3(5,(long)"/dev/hdmi",2,0);
  message(&a,"Ready. Select an audio device and press Connect.");notify("Bluetooth Audio is ready and idle. Open the home-screen app, then press Connect. Web controls: http://127.0.0.1:8097/ (or your PS4 IP on port 8097).");
  init_lock(&a);start_sender(&a);
  a.update.map=a.map;a.update.unmap=a.unmap;a.update.sleep=a.sleep;a.update.clock=a.clock;
@@ -2768,6 +2849,7 @@ void*bta_worker(void*arg){
    wlog_raw(&a," vol=");wlog_dec(&a,a.volume);wlog_raw(&a," vol_rc=");wlog_dec(&a,a.load_vol_rc);
    wlog_raw(&a," pre=");wlog_dec(&a,a.preset);wlog_raw(&a," pre_rc=");wlog_dec(&a,a.load_preset_rc);
    wlog_raw(&a," tgt_rc=");wlog_dec(&a,a.load_target_rc);wlog_raw(&a," joint=");wlog_dec(&a,a.joint);
+   wlog_raw(&a," mute_blocked=");wlog_dec(&a,a.mute_blocked);
    wlog_raw(&a," no_widen=");wlog_dec(&a,a.no_widen);
    if(lt.magic==BTA_LAUNCH_MAGIC){wlog_raw(&a," launch=");wlog_dec(&a,lt.stage);wlog_raw(&a,"/");wlog_dec(&a,lt.rc);wlog_raw(&a,"/");wlog_dec(&a,(long)lt.bytes);}
    if(a.target.address){wlog_raw(&a," saved=");wlog_mac(&a,a.target.address);wlog_raw(&a," name=");wlog_str(&a,a.target.name);}
